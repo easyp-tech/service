@@ -51,7 +51,13 @@ enough to confirm it works, not enough to expose. The chart's
 **Binaries** — `easyp-svc` for linux and darwin, amd64 and arm64, on the
 [releases page](https://github.com/easyp-tech/service/releases). The same binary
 is the server (`service start`) and the operator's CLI (`plugins`, `config`,
-`auth`, `api`, `health`).
+`auth`, `api`, `health`). Install with SHA-256 checksum verification:
+
+```bash
+curl -fsSL https://easyp.tech/install-service.sh | sh
+# or pin a release and destination directory:
+curl -fsSL https://easyp.tech/install-service.sh | sh -s -- -b /usr/local/bin v1.3.2
+```
 
 ## Quick start
 
