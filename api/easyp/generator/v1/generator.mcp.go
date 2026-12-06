@@ -22,8 +22,8 @@ func RegisterGeneratorAPITools(server *mcp.Server, impl GeneratorAPIToolHandler,
 	}
 	if err := mcpruntime.RegisterProtoTool(server, mcpruntime.ToolSpec[*PluginsRequest, *PluginsResponse]{
 		Name:             "plugins_list",
-		Title:            "List plugins",
-		Description:      "List available plugins with optional filters: group, name, version, tags.",
+		Title:            "Browse plugins",
+		Description:      "Returns the plugins registered in this service a page at a time, optionally narrowed by group, name, version and tags.",
 		Namespace:        "",
 		InputSchemaJSON:  GeneratorAPI_Plugins_ToolSpecInputSchemaJSON,
 		OutputSchemaJSON: GeneratorAPI_Plugins_ToolSpecOutputSchemaJSON,

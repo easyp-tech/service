@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -31,28 +32,41 @@ import (
 // literal "v1.0.0" whatever was running, so the endpoint could not tell an
 // operator or an agent which release it was talking to.
 func newMCPHandler(ps core.Service, logger *slog.Logger, version string) http.Handler {
-	opts := &mcp.ServerOptions{
-		Instructions: "EasyP MCP server with plugin discovery.",
-	}
-	if logger != nil {
-		opts.Logger = logger
-	}
+	server := mcp.NewServer(
+		&mcp.Implementation{Name: "easyp-service-mcp", Version: version},
+		&mcp.ServerOptions{
+			Instructions: "EasyP MCP server with plugin discovery.",
+			Logger:       logger,
+		},
+	)
 
-	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "easyp-service-mcp",
-		Version: version,
-	}, opts)
-
-	err := generator.RegisterGeneratorAPITools(srv, newPluginToolHandler(ps))
+	// The tool definitions are generated from the GeneratorAPI contract, so a
+	// failure here is a build that does not match its own proto: fail at start.
+	err := generator.RegisterGeneratorAPITools(server, mcpTools{plugins: ps})
 	if err != nil {
-		panic(fmt.Errorf("register generator MCP tools: %w", err))
+		panic(fmt.Errorf("mcp: register tools generated from GeneratorAPI: %w", err))
 	}
 
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-		return srv
-	}, &mcp.StreamableHTTPOptions{
-		Logger: logger,
-	})
+	// One server for every session: the tools are stateless reads.
+	sessionServer := func(*http.Request) *mcp.Server { return server }
+
+	return mcp.NewStreamableHTTPHandler(sessionServer, &mcp.StreamableHTTPOptions{Logger: logger})
+}
+
+// mcpTools answers the MCP tool calls. Each tool runs the same code as the gRPC
+// method it is generated from.
+type mcpTools struct {
+	plugins core.Service
+}
+
+// Plugins serves plugins_list. Without a plugin store it answers with an empty
+// listing instead of failing the call.
+func (t mcpTools) Plugins(ctx context.Context, req *generator.PluginsRequest) (*generator.PluginsResponse, error) {
+	if t.plugins == nil {
+		return &generator.PluginsResponse{Plugins: []*generator.PluginInfo{}}, nil
+	}
+
+	return listPlugins(ctx, t.plugins, req)
 }
 
 // MCPHandler returns the MCP streamable HTTP handler.
