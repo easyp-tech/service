@@ -45,12 +45,18 @@ const (
 	packedFileMode    = 0o644
 	packedSymlinkMode = 0o777
 	anyExecBits       = 0o111
+
+	// maxUnpackedBytes caps total regular-file bytes extracted from one archive
+	// to guard against decompression bombs. Largest real plugins (JVM/C++ toolchains)
+	// unpack to a few hundred MiB; 4 GiB gives wide headroom while bounding disk fill.
+	maxUnpackedBytes int64 = 4 << 30
 )
 
 // Package errors.
 var (
 	ErrUnsafePath        = errors.New("unsafe path in archive")
 	ErrMissingEntrypoint = errors.New("archive has no plugin entrypoint")
+	ErrArchiveTooLarge   = errors.New("unpacked archive exceeds size limit")
 )
 
 // PackDir writes a tar.gz archive of the contents of dirPath to w.
@@ -232,6 +238,12 @@ func Unpack(archivePath string, destDir string) error {
 
 // extractTo extracts all archive entries into destDir with path sanitation.
 func extractTo(archivePath string, destDir string) error {
+	return extractToWithLimit(archivePath, destDir, maxUnpackedBytes)
+}
+
+// extractToWithLimit extracts all archive entries into destDir, failing with
+// ErrArchiveTooLarge if total extracted regular-file bytes exceed maxBytes.
+func extractToWithLimit(archivePath string, destDir string, maxBytes int64) error {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("os.Open archive: %w", err)
@@ -244,6 +256,7 @@ func extractTo(archivePath string, destDir string) error {
 	}
 	defer func() { _ = gzReader.Close() }()
 
+	remaining := maxBytes
 	tarReader := tar.NewReader(gzReader)
 	for {
 		header, err := tarReader.Next()
@@ -264,7 +277,7 @@ func extractTo(archivePath string, destDir string) error {
 			return err
 		}
 
-		err = extractEntry(tarReader, header, destDir, target)
+		err = extractEntry(tarReader, header, destDir, target, &remaining)
 		if err != nil {
 			return err
 		}
@@ -272,7 +285,7 @@ func extractTo(archivePath string, destDir string) error {
 }
 
 // extractEntry materializes a single tar entry at target.
-func extractEntry(tarReader *tar.Reader, header *tar.Header, root, target string) error {
+func extractEntry(tarReader *tar.Reader, header *tar.Header, root, target string, remaining *int64) error {
 	switch header.Typeflag {
 	case tar.TypeDir:
 		err := os.MkdirAll(target, header.FileInfo().Mode().Perm()|ownerAccess)
@@ -280,7 +293,7 @@ func extractEntry(tarReader *tar.Reader, header *tar.Header, root, target string
 			return fmt.Errorf("os.MkdirAll: %w", err)
 		}
 	case tar.TypeReg:
-		return extractRegular(tarReader, header, target)
+		return extractRegular(tarReader, header, target, remaining)
 	case tar.TypeSymlink:
 		return extractSymlink(root, header, target)
 	default:
@@ -293,7 +306,7 @@ func extractEntry(tarReader *tar.Reader, header *tar.Header, root, target string
 
 // extractRegular writes a regular file entry, never following an existing
 // symlink at the target path.
-func extractRegular(tarReader *tar.Reader, header *tar.Header, target string) error {
+func extractRegular(tarReader *tar.Reader, header *tar.Header, target string, remaining *int64) error {
 	err := os.MkdirAll(filepath.Dir(target), dirPermissions)
 	if err != nil {
 		return fmt.Errorf("os.MkdirAll: %w", err)
@@ -308,15 +321,20 @@ func extractRegular(tarReader *tar.Reader, header *tar.Header, target string) er
 		return fmt.Errorf("os.OpenFile: %w", err)
 	}
 
-	_, err = io.Copy(out, tarReader)
+	written, copyErr := io.Copy(out, io.LimitReader(tarReader, *remaining+1))
 	closeErr := out.Close()
 
-	if err != nil {
-		return fmt.Errorf("io.Copy: %w", err)
+	if copyErr != nil {
+		return fmt.Errorf("io.Copy: %w", copyErr)
 	}
 	if closeErr != nil {
 		return fmt.Errorf("out.Close: %w", closeErr)
 	}
+	if written > *remaining {
+		return ErrArchiveTooLarge
+	}
+
+	*remaining -= written
 
 	return nil
 }

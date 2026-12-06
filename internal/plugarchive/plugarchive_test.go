@@ -345,3 +345,15 @@ func TestUnpackRefusesWriteThroughSymlinkChain(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(parent, "evil"))
 	assert.NoDirExists(t, dest)
 }
+
+func TestExtractToWithLimitRejectsArchiveExceedingSizeLimit(t *testing.T) {
+	t.Parallel()
+
+	payload := bytes.Repeat([]byte("x"), 2048)
+	archive := writeArchive(t, []*tar.Header{
+		{Name: EntrypointName, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(payload))},
+	}, map[string][]byte{EntrypointName: payload})
+
+	err := extractToWithLimit(archive, t.TempDir(), 1024)
+	require.ErrorIs(t, err, ErrArchiveTooLarge)
+}

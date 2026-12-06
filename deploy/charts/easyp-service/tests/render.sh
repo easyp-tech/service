@@ -148,8 +148,11 @@ fi
 # not the container, not the Service, not the config file — a port that is
 # closed in one place and open in another is worse than either.
 if expect_render "mcp off by default: no listener, no service port, no config section"; then
+  policy="$(awk '/^kind: NetworkPolicy/,/^---/' <<<"$out")"
   if grep -qE '^\s+- name: mcp$' <<<"$out"; then
     fail "mcp off by default: the rendered output still names an mcp port"
+  elif grep -qE '^\s+- port: mcp$' <<<"$policy"; then
+    fail "mcp off by default: NetworkPolicy still allows port mcp"
   elif grep -qE '^mcp:$' <<<"$(config_yml "$out")"; then
     fail "mcp off by default: config.yml still carries an mcp section"
   else
@@ -157,14 +160,37 @@ if expect_render "mcp off by default: no listener, no service port, no config se
   fi
 fi
 
-if expect_render "mcp.enabled publishes the port and the config" \
+if expect_render "mcp.enabled publishes the port, NetworkPolicy rule and the config" \
   --set mcp.enabled=true; then
+  policy="$(awk '/^kind: NetworkPolicy/,/^---/' <<<"$out")"
   if ! grep -qE '^\s+- name: mcp$' <<<"$out"; then
-    fail "mcp.enabled publishes the port and the config: no mcp port in the rendered output"
+    fail "mcp.enabled publishes the port, NetworkPolicy rule and the config: no mcp port in the rendered output"
+  elif ! grep -qE '^\s+- port: mcp$' <<<"$policy"; then
+    fail "mcp.enabled publishes the port, NetworkPolicy rule and the config: NetworkPolicy does not allow port mcp"
   elif ! grep -qE '^  enabled: true$' <<<"$(config_yml "$out")"; then
-    fail "mcp.enabled publishes the port and the config: config.yml does not enable mcp"
+    fail "mcp.enabled publishes the port, NetworkPolicy rule and the config: config.yml does not enable mcp"
   else
-    pass "mcp.enabled publishes the port and the config"
+    pass "mcp.enabled publishes the port, NetworkPolicy rule and the config"
+  fi
+fi
+
+if expect_render "grpc Service sets appProtocol h2c only when tls is disabled"; then
+  svc="$(awk '/^kind: Service$/,/^---/' <<<"$out")"
+  if grep -qE '^\s+appProtocol: h2c$' <<<"$svc"; then
+    pass "grpc Service sets appProtocol h2c when tls is disabled"
+  else
+    fail "grpc Service sets appProtocol h2c when tls is disabled: missing appProtocol: h2c"
+  fi
+fi
+
+if expect_render "grpc Service omits appProtocol h2c when tls is enabled" \
+  --set tls.enabled=true \
+  --set tls.serverSecret=easyp-tls; then
+  svc="$(awk '/^kind: Service$/,/^---/' <<<"$out")"
+  if grep -qE '^\s+appProtocol: h2c$' <<<"$svc"; then
+    fail "grpc Service omits appProtocol h2c when tls is enabled: appProtocol: h2c still rendered"
+  else
+    pass "grpc Service omits appProtocol h2c when tls is enabled"
   fi
 fi
 

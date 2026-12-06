@@ -113,22 +113,26 @@ curl http://localhost:23411/metrics
 
 ## Using it
 
-### From `easyp.yaml`
+### From `easyp.gen.yaml`
 
-A plugin becomes remote by naming the service in front of it:
+In EasyP v1, a plugin runs remotely when its entry in `easyp.gen.yaml` specifies `remote:` and a pinned `version:`:
 
 ```yaml
-generate:
-  plugins:
-    - remote: "plugins.example.com/protocolbuffers/go:v1.36.10"
-      out: gen/go
-      opts:
-        paths: source_relative
-    - remote: "plugins.example.com/grpc/go:latest"
-      out: gen/go
-      opts:
-        paths: source_relative
+version: v1
+plugins:
+  - remote: "plugins.example.com/protocolbuffers/go"
+    version: v1.36.11
+    out: gen/go
+    opts:
+      paths: source_relative
+  - remote: "plugins.example.com/grpc/go"
+    version: v1.6.2
+    out: gen/go
+    opts:
+      paths: source_relative
 ```
+
+(On EasyP v0.17 `easyp.yaml`, remote plugins live under `generate.plugins` with the version appended to `remote:`, e.g. `plugins.example.com/protocolbuffers/go:v1.36.11`.)
 
 ### Go SDK
 
@@ -200,10 +204,11 @@ An HTTP endpoint at `/mcp` (streamable transport) for AI tooling, with one tool:
 `tags` filters, paginated.
 
 **Opt-in.** The listener is off unless `mcp.enabled: true` (env `MCP_ENABLED`):
-it serves plain HTTP outside the gRPC interceptor chain — no TLS, no rate limit,
-no audit — so a deployment decides whether that surface exists. It is read-only
-and exposes nothing the anonymous gRPC reads do not. The Helm chart ships it
-off.
+it serves plain HTTP outside the gRPC interceptor chain — no TLS, no audit
+(it shares the service's per-IP rate and concurrency limits and bounds request
+bodies to 1 MiB) — so a deployment decides whether that surface exists. It is
+read-only and exposes nothing the anonymous gRPC reads do not. The Helm chart
+ships it off.
 
 ```json
 {
@@ -573,11 +578,11 @@ The S3 settings can also come from a config file: `plugins publish --cfg` accept
 
 ### The registry
 
-`registry/` holds the recipe for every plugin easyp-tech publishes: 80 plugins
-in ten groups — `protocolbuffers`, `grpc`, `grpc-ecosystem`, `connectrpc`,
-`bufbuild`, `pluginrpc`, `apple`, `anthropics`, `googlecloudplatform` and
-`community` for everything maintained outside those projects. `ls registry/` is
-the current list; the README does not repeat it.
+`registry/` holds the recipe for every plugin easyp-tech publishes: 82 plugins
+in eleven groups — `protocolbuffers`, `grpc`, `grpc-ecosystem`, `connectrpc`,
+`bufbuild`, `pluginrpc`, `apple`, `anthropics`, `googlecloudplatform`, `easyp`
+and `community` for everything maintained outside those projects. `ls registry/`
+is the current list; the README does not repeat it.
 
 One directory per plugin, no version directories:
 

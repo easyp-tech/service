@@ -3,10 +3,12 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -394,4 +396,74 @@ func TestRelativePluginsDirDerivesARunnableCommand(t *testing.T) {
 
 	_, err = plug.Generate(t.Context(), &pluginpb.CodeGeneratorRequest{})
 	require.NoError(t, err, "the plugin must start from its private working directory")
+}
+
+type blockingStorage struct {
+	*fakeStorage
+
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingStorage) Download(ctx context.Context, key string, localPath string) error {
+	close(b.started)
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("blocking download: %w", ctx.Err())
+	case <-b.release:
+	}
+
+	return b.fakeStorage.Download(ctx, key, localPath)
+}
+
+func TestEnsureBinarySingleflightSurvivesCallerCancel(t *testing.T) {
+	t.Parallel()
+
+	archive := buildArchive(t, "#!/bin/sh\necho ok\n", nil)
+	base := newFakeStorage()
+	base.put("grpc/go/v1.6.2/plugin.tgz", archive)
+
+	store := &blockingStorage{
+		fakeStorage: base,
+		started:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+
+	pluginsDir := t.TempDir()
+	r, err := New(t.Context(), nil, pluginsDir, 1<<20, store, CacheOptions{})
+	require.NoError(t, err)
+
+	plug := &plugin{
+		GroupName: "grpc",
+		Name:      "go",
+		Version:   "v1.6.2",
+		pluginConfig: PluginConfig{
+			Command: []string{filepath.Join(pluginsDir, "grpc", "go", "v1.6.2", "plugin")},
+			Sha256:  sha256Hex(archive),
+		},
+	}
+
+	caller1Ctx, cancelCaller1 := context.WithCancel(t.Context())
+	err1Ch := make(chan error, 1)
+	go func() {
+		err1Ch <- r.ensureBinary(caller1Ctx, plug)
+	}()
+
+	<-store.started
+
+	err2Ch := make(chan error, 1)
+	go func() {
+		err2Ch <- r.ensureBinary(t.Context(), plug)
+	}()
+
+	// Give caller 2 time to join the singleflight before caller 1 cancels.
+	time.Sleep(25 * time.Millisecond)
+	cancelCaller1()
+
+	require.ErrorIs(t, <-err1Ch, context.Canceled)
+
+	close(store.release)
+	require.NoError(t, <-err2Ch)
+	assert.Equal(t, int64(1), base.downloads.Load())
 }

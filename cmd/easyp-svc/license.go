@@ -73,7 +73,12 @@ func buildLicenseClient(cfg config.LicenseConfig, log *slog.Logger) (*license.Pa
 		return nil, err
 	}
 
-	client, err := license.NewPasetoLicenseClient(creds.token, creds.publicKeys, log)
+	var opts []license.Option
+	if cfg.Key == "" && cfg.File != "" {
+		opts = append(opts, license.WithTokenFile(cfg.File))
+	}
+
+	client, err := license.NewPasetoLicenseClient(creds.token, creds.publicKeys, log, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("license.NewPasetoLicenseClient: %w", err)
 	}

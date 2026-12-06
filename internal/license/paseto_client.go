@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -51,20 +52,31 @@ const (
 // licence problem must not be able to take the service down.
 type PasetoLicenseClient struct {
 	token       string
+	tokenFile   string
 	publicKeys  map[string]paseto.V4AsymmetricPublicKey
 	fallbackKey *paseto.V4AsymmetricPublicKey
 	logger      *slog.Logger
 	clock       func() time.Time
 
-	// mu guards lastState, which exists only so that a licence that has not
-	// changed is not re-announced on every refresh tick.
+	// mu guards token (when reloaded from tokenFile) and lastState, which
+	// exists only so that a licence that has not changed is not re-announced
+	// on every refresh tick.
 	mu        sync.Mutex
 	lastState string
 }
 
-// option adjusts a client at construction. Unexported because the only
-// legitimate caller is a test in this package.
-type option func(*PasetoLicenseClient)
+// Option adjusts a PasetoLicenseClient at construction.
+type Option func(*PasetoLicenseClient)
+
+// WithTokenFile configures the client to re-read the licence token from path
+// on each validation, so a rotated secret file takes effect on the next
+// refresh tick without restarting the process. If a runtime read fails, the
+// last loaded token stays active and a warning is logged.
+func WithTokenFile(path string) Option {
+	return func(c *PasetoLicenseClient) {
+		c.tokenFile = strings.TrimSpace(path)
+	}
+}
 
 // withClock replaces the clock the validity window is measured against.
 //
@@ -72,7 +84,7 @@ type option func(*PasetoLicenseClient)
 // about expiry or the grace period must be tested with a token whose dates are
 // genuinely in the past: this clock is ours alone, and a test that moves it
 // proves nothing about how a real expired token is treated.
-func withClock(clock func() time.Time) option {
+func withClock(clock func() time.Time) Option {
 	return func(c *PasetoLicenseClient) {
 		c.clock = clock
 	}
@@ -98,7 +110,7 @@ func NewPasetoLicenseClient(
 	token string,
 	publicKeysHex map[string]string,
 	logger *slog.Logger,
-	opts ...option,
+	opts ...Option,
 ) (*PasetoLicenseClient, error) {
 	keys := make(map[string]paseto.V4AsymmetricPublicKey, len(publicKeysHex))
 
@@ -138,11 +150,12 @@ func NewPasetoLicenseClient(
 
 // ValidateLicense verifies the configured token and reports what it grants.
 func (c *PasetoLicenseClient) ValidateLicense(ctx context.Context) (core.LicenseClaims, error) {
-	if c.token == "" {
+	rawToken := c.currentToken(ctx)
+	if rawToken == "" {
 		return core.CommunityLicenseClaims(), nil
 	}
 
-	key, ok := c.resolveKey(ctx)
+	key, ok := c.resolveKey(ctx, rawToken)
 	if !ok {
 		return core.CommunityLicenseClaims(), nil
 	}
@@ -155,7 +168,7 @@ func (c *PasetoLicenseClient) ValidateLicense(ctx context.Context) (core.License
 	parser.AddRule(paseto.IssuedBy(tokenIssuer))
 	parser.AddRule(paseto.ForAudience(tokenAudience))
 
-	token, err := parser.ParseV4Public(key, c.token, nil)
+	token, err := parser.ParseV4Public(key, rawToken, nil)
 	if err != nil {
 		// Which of the two it is decides where to go looking, and the two lead
 		// opposite ways: a rule failure means the token is not one of ours and
@@ -180,12 +193,40 @@ func (c *PasetoLicenseClient) ValidateLicense(ctx context.Context) (core.License
 	return c.claimsFor(ctx, token), nil
 }
 
+// currentToken returns the active token string, re-reading tokenFile when
+// configured so file-mounted secrets rotate without a process restart.
+func (c *PasetoLicenseClient) currentToken(ctx context.Context) string {
+	if c.tokenFile == "" {
+		return c.token
+	}
+
+	data, err := os.ReadFile(c.tokenFile)
+	if err != nil {
+		c.report(ctx, slog.LevelWarn,
+			"failed to reload licence file; keeping previously loaded token",
+			"path", c.tokenFile, "error", err)
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		return c.token
+	}
+
+	updated := strings.TrimSpace(string(data))
+
+	c.mu.Lock()
+	c.token = updated
+	c.mu.Unlock()
+
+	return updated
+}
+
 // resolveKey picks the key the token is to be verified against.
 //
 // The key id comes from the footer, which is read before anything is verified.
 // That is safe because it selects a key and decides nothing else: a forged key
 // id merely points at a key the signature will then fail against.
-func (c *PasetoLicenseClient) resolveKey(ctx context.Context) (paseto.V4AsymmetricPublicKey, bool) {
+func (c *PasetoLicenseClient) resolveKey(ctx context.Context, rawToken string) (paseto.V4AsymmetricPublicKey, bool) {
 	var none paseto.V4AsymmetricPublicKey
 
 	if len(c.publicKeys) == 0 && c.fallbackKey == nil {
@@ -195,7 +236,7 @@ func (c *PasetoLicenseClient) resolveKey(ctx context.Context) (paseto.V4Asymmetr
 		return none, false
 	}
 
-	kid, err := extractKID(c.token)
+	kid, err := extractKID(rawToken)
 	if err != nil {
 		if c.fallbackKey != nil {
 			return *c.fallbackKey, true
