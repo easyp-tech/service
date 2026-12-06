@@ -1,15 +1,15 @@
-# The chart's values.yaml as released in 1.0.4, unchanged below this header.
-#
-# `helm upgrade --reuse-values` does not merge a new chart's defaults: it
-# replaces them with the previous release's values. So on an upgrade from 1.0.4
-# the templates see exactly this file plus whatever the release overrode, and
-# every key added since is simply absent. tests/render.sh renders the current
-# templates against this file alone; a template that reads a newer key without
-# tolerating its absence fails there instead of in a customer's upgrade.
-#
-# Do not edit it to make a check pass. When the oldest release worth upgrading
-# from moves, replace it with that release's values.yaml, verbatim.
-#
+# Test fixture: values.yaml exactly as chart 1.0.4 shipped it (release commit
+# 8943fee), copied below the marker line without a single change.
+# Purpose: `helm upgrade --reuse-values` hands the templates the values stored
+# with the release being upgraded rather than the new chart's defaults, so an
+# upgrade from 1.0.4 sees none of the keys introduced since. tests/render.sh
+# puts this file in place of values.yaml and renders the current templates
+# against it, so a template that cannot cope with a missing key fails there
+# rather than in someone's upgrade.
+# Never adjust it to get a test passing. When the oldest release worth
+# upgrading from changes, replace everything below the marker with that
+# release's values.yaml and rename the file after its version.
+# ---- chart 1.0.4 values.yaml, unmodified, from here on ----
 # Default values for easyp-service.
 #
 # Three things have no working default and must be decided before the chart will

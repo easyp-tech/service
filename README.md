@@ -859,29 +859,27 @@ chain and is wrapped separately.
 That is a single shared credential, not identity: it decides *whether* a caller
 may read, never *which* caller is reading.
 
-### Replicas must not share a plugin cache
+### One plugin cache per pod
 
 The database side is safe: migrations take a Postgres session lock and audit
 partition maintenance takes an advisory lock, so several processes cannot
 collide there.
 
-The plugin cache cannot be shared. Unpacking finishes with a remove followed by
-a rename — two steps, not atomic — and the only thing serialising it is an
-in-process lock. Two pods on one `ReadWriteMany` volume race: one can delete a
-directory the other is reading, and a rename onto a directory recreated in
-between fails. Each pod also keeps its own in-memory accounting of the same
-shared bytes, so `registry.cache_max_bytes` is applied once per pod to one
-volume.
+Unpacking a plugin is not atomic: the old directory is removed and the new one
+is renamed into place, and only a lock inside the process keeps two unpackers
+apart. Pods sharing a `ReadWriteMany` volume would not see each other's lock, so
+one could delete a directory the other is reading, or have its rename fail on a
+directory recreated between the two steps. Size accounting is per process as
+well, which means every pod would apply `registry.cache_max_bytes` on its own to
+bytes they all share.
 
-So the service scales out with a cache per pod, never one between them. The
-Helm chart runs a StatefulSet that gives each replica a ReadWriteOnce claim of
-its own, or an emptyDir with `persistence.enabled=false`, and refuses a shared
-access mode outright. More than one replica needs `registry.s3`, since each pod
-fills its own cache from object storage.
-
-Everything else a replica enforces is its own: the worker pool, the concurrent
-generation cap and the per-client rate limit apply per pod, so a client spread
-across N pods gets up to N times its limit.
+The Helm chart therefore never puts two pods on one cache. Its StatefulSet gives
+every replica a ReadWriteOnce claim, or an emptyDir when
+`persistence.enabled=false`, and a shared access mode fails to render. Each pod
+fills its cache from object storage, so running more than one replica requires
+`registry.s3`. The worker pool, the limit on concurrent generations and the
+per-client rate limit are per pod too: a client whose requests land on N pods
+can use up to N times its rate limit.
 
 ### There is no down-migration path
 
