@@ -99,8 +99,8 @@ service GeneratorAPI {
   rpc Plugins(PluginsRequest) returns (PluginsResponse) {
     option (mcp.options.v1.method) = {
       name: "plugins_list"
-      title: "List plugins"
-      description: "List available plugins with optional filters: group, name, version, tags."
+      title: "Browse plugins"
+      description: "Returns the plugins registered in this service a page at a time, optionally narrowed by group, name, version and tags."
     };
   }
 
@@ -199,33 +199,37 @@ message GenerateCodeResponse {
 
 // Request message for listing plugins.
 message PluginsRequest {
-  // Filter by exact plugin group.
+  // Only plugins of this group. Compared as an exact string after surrounding
+  // whitespace is removed.
   //
-  // Omit to return plugins from all groups.
+  // Leave unset to include every group.
   optional string group = 1 [(doc.v1.field) = {
     pattern: "^[a-z][a-z0-9-]*$"
     example: "grpc"
   }];
 
-  // Filter by exact plugin name.
+  // Only plugins with this name. Compared as an exact string after surrounding
+  // whitespace is removed.
   //
-  // Omit to return plugins with any name.
+  // Leave unset to include every name.
   optional string name = 2 [(doc.v1.field) = {
     pattern: "^[a-z][a-z0-9-]*$"
     example: "go"
   }];
 
-  // Filter by exact plugin version.
+  // Only this version. Compared as an exact string after surrounding whitespace
+  // is removed.
   //
-  // Omit to return all versions.
+  // Leave unset to include every version.
   optional string version = 3 [(doc.v1.field) = {
     pattern: "^v[0-9]+\\.[0-9]+(\\.[0-9]+)?$"
     example: "v1.5.1"
   }];
 
-  // Filter by tags.
+  // Tags a plugin must carry, every one of them.
   //
-  // A plugin must contain all specified tags to match.
+  // Surrounding whitespace is removed and blank entries are ignored. Leave
+  // empty to skip tag matching.
   repeated string tags = 4 [(doc.v1.field) = {
     example: "stable"
   }];
@@ -261,7 +265,7 @@ message PluginsResponse {
   reserved 2;
   reserved "total";
 
-  // List of available plugins matching the supplied filters.
+  // The plugins on this page that match the request's filters.
   //
   // Plugins are sorted by group, name, and version.
   repeated PluginInfo plugins = 1 [(doc.v1.field) = {

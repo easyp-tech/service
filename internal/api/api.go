@@ -73,30 +73,19 @@ func (api *API) GenerateCode(ctx context.Context, request *generator.GenerateCod
 	}, nil
 }
 
-func (api *API) Plugins(ctx context.Context, request *generator.PluginsRequest) (*generator.PluginsResponse, error) {
-	response, err := listPlugins(ctx, api.app, request)
-	if errors.Is(err, errBadPageToken) {
+// Plugins implements generator.GeneratorAPIServer. A page token the server did
+// not issue is the caller's mistake and comes back as InvalidArgument.
+func (api *API) Plugins(ctx context.Context, req *generator.PluginsRequest) (*generator.PluginsResponse, error) {
+	resp, err := listPlugins(ctx, api.app, req)
+
+	switch {
+	case errors.Is(err, errBadPageToken):
 		return nil, status.Error(codes.InvalidArgument, err.Error()) //nolint:wrapcheck // the status must reach the client as built
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("api.app.ListPlugins: %w", err)
+	default:
+		return resp, nil
 	}
-
-	return response, nil
-}
-
-func compactStrings(values []string) []string {
-	out := make([]string, 0, len(values))
-	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			continue
-		}
-		out = append(out, v)
-	}
-
-	return out
 }
 
 func (api *API) CreatePlugin(ctx context.Context, request *generator.CreatePluginRequest) (*generator.CreatePluginResponse, error) {
@@ -109,12 +98,14 @@ func (api *API) CreatePlugin(ctx context.Context, request *generator.CreatePlugi
 		configJSON = b
 	}
 
+	fields := cleanPluginFields(request)
+
 	info, err := api.app.CreatePlugin(ctx, core.CreatePluginRequest{
-		Group:   strings.TrimSpace(request.GetGroup()),
-		Name:    strings.TrimSpace(request.GetName()),
-		Version: strings.TrimSpace(request.GetVersion()),
+		Group:   fields.group,
+		Name:    fields.name,
+		Version: fields.version,
 		Config:  configJSON,
-		Tags:    compactStrings(request.GetTags()),
+		Tags:    fields.tags,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("api.app.CreatePlugin: %w", err)
@@ -140,12 +131,14 @@ func (api *API) UpdatePlugin(ctx context.Context, request *generator.UpdatePlugi
 		return nil, maskErr
 	}
 
+	fields := cleanPluginFields(request)
+
 	info, err := api.app.UpdatePlugin(ctx, core.UpdatePluginRequest{
-		Group:        strings.TrimSpace(request.GetGroup()),
-		Name:         strings.TrimSpace(request.GetName()),
-		Version:      strings.TrimSpace(request.GetVersion()),
+		Group:        fields.group,
+		Name:         fields.name,
+		Version:      fields.version,
 		Config:       configJSON,
-		Tags:         compactStrings(request.GetTags()),
+		Tags:         fields.tags,
 		UpdateConfig: updateConfig,
 		UpdateTags:   updateTags,
 	})
