@@ -19,28 +19,10 @@
 #      together — see the comment on trustedProxies for why the second one is
 #      not optional.
 
-# Ignored while autoscaling.enabled: the HPA owns the count then, and a
-# `replicas` field in the template would reset it on every `helm upgrade`.
-# More than one needs config.registry.s3 — see persistence.
+# Pod count while autoscaling is off. With autoscaling.enabled the StatefulSet
+# is rendered without a replicas field, so an upgrade cannot undo what the HPA
+# decided. Anything above 1 requires config.registry.s3 (see persistence).
 replicaCount: 1
-
-# CPU is the signal because every generation is a plugin process charged to this
-# container. Needs metrics-server. Each replica runs its own worker pool and
-# limits, so capacity scales with it: maxReplicas × maxConcurrentGenerations
-# generations at once, cluster-wide. The per-client limits (rateLimit) are per
-# pod too, so a client spread across N pods gets up to N times its limit.
-autoscaling:
-  enabled: false
-  minReplicas: 2
-  maxReplicas: 6
-  targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: null
-  # Passed through to the HPA as-is. Scale-down is worth slowing: a replica
-  # removed stops serving from its warm cache. Its claim is kept under
-  # retentionPolicy.whenScaled=Retain, an emptyDir is not.
-  behavior:
-    scaleDown:
-      stabilizationWindowSeconds: 600
 
 image:
   repository: ghcr.io/easyp-tech/service
@@ -67,7 +49,7 @@ topologySpreadConstraints: []
 
 # The service reads its certificate and key once, at startup, so a rotated
 # certificate is not picked up until the pod restarts. With stakater/Reloader
-# installed this annotation restarts the pods when the secret changes.
+# installed, this annotation rolls the pods whenever that secret changes.
 # Without it, rotation is a manual `kubectl rollout restart`.
 reloader:
   enabled: true
@@ -101,6 +83,28 @@ resources:
     cpu: "4"
     memory: 4Gi
     ephemeral-storage: 2Gi
+
+# Renders a HorizontalPodAutoscaler for the StatefulSet, in place of
+# replicaCount. CPU is the default target because generations run as plugin
+# processes inside this container, so the load lands on its CPU; utilisation is
+# measured against resources.requests above. Requires metrics-server.
+#
+# Limits are enforced per pod: each one has its own worker pool, concurrency cap
+# and per-client rate limit. Up to maxReplicas × maxConcurrentGenerations
+# generations can run at the same time, and a client whose calls are spread
+# over N pods can reach N times its rateLimit.
+autoscaling:
+  enabled: false # true renders the HPA
+  minReplicas: 2
+  maxReplicas: 6 # above 1, config.registry.s3 is required
+  targetCPUUtilizationPercentage: 70 # % of resources.requests.cpu
+  targetMemoryUtilizationPercentage: null # % of resources.requests.memory; off
+  # Copied into the HPA spec as written. Scale-down is slowed on purpose: the
+  # pod that goes takes its warm cache out of service (an emptyDir is deleted;
+  # a claim survives only under persistence.retentionPolicy.whenScaled=Retain).
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600 # ten minutes
 
 # Ports the container listens on. The service defaults to 23410-23413 when no
 # configuration is given; the chart always sets them explicitly.
@@ -391,38 +395,26 @@ ingress:
 # chart refuses to install when it does not: eviction starts at the limit, so
 # storage sized exactly to it is already full by the time the cache first needs
 # headroom.
-#
-# The workload is a StatefulSet, and where the cache goes is one of two:
-#
-#   enabled=true         (default) a ReadWriteOnce claim per replica from
-#                        volumeClaimTemplates, plugins-<fullname>-N. Kept across
-#                        restarts, upgrades and — by retentionPolicy — scale-down.
-#   enabled=false        an emptyDir per pod on node disk, lost with the pod.
-#
-# Replicas never share a volume, so there is no ReadWriteMany option: unpacking
-# a plugin is serialised by an in-process lock only, and two pods on one volume
-# corrupt the cache on a concurrent miss for the same plugin.
-#
-# More than one replica needs config.registry.s3. Each replica's volume starts
-# empty and object storage is the only thing that fills it.
 # ---------------------------------------------------------------------------
 persistence:
+  # Each pod of the StatefulSet keeps a cache of its own. true (the default)
+  # gives every pod a ReadWriteOnce claim, plugins-<fullname>-<ordinal>, created
+  # from volumeClaimTemplates; it survives restarts and upgrades, and scale-down
+  # too unless retentionPolicy says Delete. false puts the cache in an emptyDir
+  # on the node's disk, gone with the pod. Either way a pod starts with an empty
+  # cache that object storage fills, so more than one pod requires
+  # config.registry.s3.
   enabled: true
   storageClass: ""
-  # ReadWriteOnce or ReadWriteOncePod; anything shared is refused, see above.
+  # Only ReadWriteOnce and ReadWriteOncePod are accepted. No volume is shared
+  # between pods: unpacking a plugin is locked only within one process, so two
+  # pods that miss the same plugin on a shared volume at the same moment
+  # corrupt it.
   accessMode: ReadWriteOnce
-  # Per replica, so the total is replicas × this. It cannot be changed by
-  # `helm upgrade`: a StatefulSet's claim templates are immutable. See the
-  # README's "Resizing the plugin volumes".
+  # For each pod, so the cluster provisions pods × this. Kubernetes does not let
+  # helm upgrade change it on an existing StatefulSet; the chart README's
+  # "Growing the plugin volumes" explains how to grow the claims.
   size: 25Gi
-  # What happens to a replica's claim when the StatefulSet is scaled down or
-  # deleted. Retain keeps the warm cache for the next scale-up and survives
-  # `helm uninstall`, as the single claim of earlier releases did; Delete stops
-  # an autoscaler from leaving a trail of idle disks. Honoured from Kubernetes
-  # 1.27; older API servers ignore it and retain.
-  retentionPolicy:
-    whenDeleted: Retain
-    whenScaled: Retain
   # Used when enabled=false, where the cache lives in an emptyDir on the node
   # instead of a volume of its own. Without a limit here the cache grows into
   # the node's ephemeral storage, and disk pressure there is resolved by the
@@ -432,6 +424,15 @@ persistence:
   # Remember this is per replica: with persistence off, every pod keeps its own
   # copy, so plan for replicaCount × this much on the nodes.
   ephemeralSizeLimit: 25Gi
+  # What Kubernetes does with a pod's claim when the StatefulSet loses that pod
+  # or is removed. Retain keeps the data: a later scale-up finds a warm cache,
+  # and helm uninstall leaves the claims behind, as it did the single claim of
+  # the Deployment-based chart. Delete suits autoscaling, which would otherwise
+  # leave unused disks behind. Applied by Kubernetes 1.27 and later; older
+  # clusters ignore it and keep the claims.
+  retentionPolicy:
+    whenDeleted: Retain # StatefulSet deleted, e.g. by helm uninstall
+    whenScaled: Retain # pod removed by a scale-down
 
 serviceMonitor:
   enabled: false

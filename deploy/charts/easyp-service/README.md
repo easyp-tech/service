@@ -173,175 +173,184 @@ fail the request in a way that looks like a corrupt artifact. Watch
 `easyp_plugin_cache_bytes` against the limit, and
 `easyp_plugin_cache_evictions_total` for churn.
 
-The claims outlive the release: they are created by the StatefulSet rather than
-by Helm, so `helm uninstall` leaves them, because refilling the cache costs more
-than the disk. `persistence.retentionPolicy.whenDeleted=Delete` changes that.
+Plugin claims belong to the StatefulSet, not to the Helm release, so `helm
+uninstall` does not delete them; filling a cache again costs more than the disk
+it sits on. With `persistence.retentionPolicy.whenDeleted=Delete`, Kubernetes
+removes them together with the StatefulSet.
 
-## Scaling
+## Replicas and scaling
 
-The workload is a StatefulSet. The pods keep no state of their own — plugin
-metadata and audit live in Postgres, archives in object storage — and nothing
-addresses one by name; the StatefulSet is there for `volumeClaimTemplates`, the
-one way to give each replica a ReadWriteOnce volume that outlives the pod.
+The service runs as a StatefulSet, used only because `volumeClaimTemplates`
+is the built-in way to give each pod a ReadWriteOnce volume that outlives the
+pod. Nothing else about a StatefulSet matters here: plugin metadata and the
+audit log are in Postgres, plugin archives are in object storage, the pods are
+interchangeable, and no client talks to a specific pod. Where each pod keeps
+its plugin cache:
 
-| | Replicas | Cache after a restart |
-|---|---|---|
-| `persistence.enabled=true` (default) | any | warm: a claim per replica, `plugins-<release>-easyp-service-N` |
-| `persistence.enabled=false` | any | cold: an emptyDir per pod |
+- `persistence.enabled=true` (the default): a claim of its own,
+  `plugins-<release>-easyp-service-<ordinal>`, so the cache is still warm after
+  a restart.
+- `persistence.enabled=false`: an emptyDir, so the cache starts cold whenever
+  the pod is replaced.
 
-Replicas never share a volume, and the chart has no ReadWriteMany option.
-Unpacking a plugin is serialised by an in-process lock only, so two pods on one
-volume race on a concurrent miss for the same plugin and corrupt it; each would
-also apply `cacheMaxBytes` to the same bytes on its own. `persistence.accessMode`
-accepts `ReadWriteOnce` and `ReadWriteOncePod` and refuses anything else. That
-also means scaling needs nothing but ordinary block storage — no NFS, no RWX
-class.
+Pods never share a volume, and the chart does not offer ReadWriteMany. The lock
+that serialises unpacking a plugin lives inside one process, so two pods that
+miss the same plugin at the same moment on a shared volume can corrupt it, and
+each of them would enforce `cacheMaxBytes` against files the other is also
+counting. `persistence.accessMode` therefore takes `ReadWriteOnce` or
+`ReadWriteOncePod` and nothing else. In return, scaling out needs only ordinary
+block storage: no NFS and no RWX storage class.
 
-More than one replica needs object storage:
+Running more than one pod requires object storage. A new pod's volume is empty
+and the plugins reach it from S3; without S3 the plugin files exist only on the
+volume of the first pod. The chart refuses to render more than one replica, or
+an autoscaler whose `maxReplicas` is above one, unless
+`config.registry.s3.bucket` is set:
 
-```bash
-helm install easyp oci://ghcr.io/easyp-tech/charts/easyp-service \
+~~~shell
+helm upgrade --install easyp oci://ghcr.io/easyp-tech/charts/easyp-service \
   --set secrets.existingSecret=easyp-env \
-  --set config.registry.s3.bucket=easyp-plugins \
-  --set config.registry.s3.endpoint=https://s3.example.com \
-  --set autoscaling.enabled=true \
-  ...
-```
+  --set config.registry.s3.endpoint=https://minio.example.internal \
+  --set config.registry.s3.bucket=plugin-archives \
+  --set replicaCount=3
+~~~
 
-Every replica's volume starts empty and S3 is the only thing that fills it;
-without S3 the plugins directory is the one copy of every plugin, and only one
-replica can hold it. The chart refuses more than one replica — or an autoscaler
-allowed more than one — without `config.registry.s3.bucket`, rather than
-starting pods that have no plugins.
+Disk use is pods × `persistence.size`, and a new pod downloads the plugins it
+is asked for. `persistence.retentionPolicy.whenScaled` decides what happens to
+a pod's claim when the StatefulSet shrinks: `Retain`, the default, keeps the
+warm cache for the next scale-up; `Delete` keeps an autoscaler from leaving
+unused disks behind. Kubernetes honours the policy from 1.27 onwards; older
+clusters ignore it and keep the claims.
 
-Storage is `replicas × persistence.size`, and each new replica downloads what it
-serves. `persistence.retentionPolicy.whenScaled` decides what happens to a claim
-when the StatefulSet scales down: `Retain` (the default) keeps the warm cache for
-the next scale-up, `Delete` stops an autoscaler from leaving idle disks behind.
-It needs Kubernetes 1.27; older API servers ignore it and retain.
+### Rolling updates
 
-### Upgrades roll
+The StatefulSet controller deletes a pod before it creates the replacement, so
+the old pod has released its ReadWriteOnce claim by the time the new one mounts
+it. With one replica that is a short outage; with more, the remaining pods keep
+serving. Pods are started and replaced in parallel
+(`podManagementPolicy: Parallel`): the only shared state is the database, and
+migrations already take an advisory lock there.
 
-A StatefulSet deletes a pod before starting its replacement, so a ReadWriteOnce
-claim is released before the next pod asks for it. With one replica that is a
-short gap; with several, the others serve through it. Pods start in parallel
-(`podManagementPolicy: Parallel`) — migrations are serialised by an advisory
-lock, so there is nothing to order.
+The chart used to deploy a Deployment instead, and on ReadWriteOnce storage
+that needed `strategy: Recreate`. A rolling Deployment starts the new pod
+first, and when the scheduler places it on a different node it hangs on a
+Multi-Attach error indefinitely.
 
-The chart used to render a Deployment, which needed `strategy: Recreate` on a
-ReadWriteOnce claim: a rolling update started the replacement first, and one
-scheduled on another node waited on a Multi-Attach error forever.
+### Scaling on load with an HPA
 
-### Upgrading from a release that rendered a Deployment
+`autoscaling.enabled=true` adds a HorizontalPodAutoscaler that scales on CPU
+by default, because every generation runs the plugin as a process inside this
+container. The cluster needs metrics-server; without it the HPA shows
+`<unknown>` targets and the replica count never changes. While autoscaling is
+on, the StatefulSet is rendered without `replicas`, so `helm upgrade` does not
+override the number the HPA has chosen and `replicaCount` has no effect.
 
-Earlier releases rendered a Deployment and one standalone claim,
-`<release>-easyp-service-plugins`, or mounted the claim named by
-`persistence.existingClaim`. Both are gone: the StatefulSet's pods mount claims
-from the template, `plugins-<release>-easyp-service-N`, and `existingClaim` is
-refused rather than ignored, so an upgrade that still sets it stops before it
-starts pods on an empty volume. The chart's own old claim carries
-`helm.sh/resource-policy: keep`, so Helm leaves it in place, unmounted, and the
-install notes say so when they find it.
+Limits in the service apply per pod: the worker pool, the cap on concurrent
+generations and the per-client rate limit. Adding pods adds capacity, and it
+also raises what one client can consume: requests spread over N pods may use
+up to N times `rateLimit`. The Community limit on registered plugins is
+different, because it counts rows in the database, so it holds for the whole
+deployment.
 
-What to do with the old claim depends on whether the release uses object
-storage:
+<a id="upgrading-from-a-release-that-rendered-a-deployment"></a>
 
-- **With S3**, nothing is lost. The new claims fill on demand, a cold start per
-  replica. Upgrade, then delete the old claim once the pods are serving.
-- **Without S3**, the old claim holds the only copy of every plugin. Before
-  upgrading, rebind its PersistentVolume to the name the StatefulSet will look
-  for; the StatefulSet then adopts it as replica 0's claim instead of creating
-  an empty one.
+### Moving from the Deployment-based chart
 
-```bash
-release=easyp
-old=easyp-easyp-service-plugins            # or the claim existingClaim named
-new=plugins-easyp-easyp-service-0
+Before the StatefulSet, the chart deployed a Deployment with a single claim,
+either its own `<release>-easyp-service-plugins` or the one named in
+`persistence.existingClaim`. Neither is used now. Each pod gets a claim from
+the StatefulSet's template, `plugins-<release>-easyp-service-<ordinal>`, and a
+release that still sets `persistence.existingClaim` fails to render, so the
+upgrade stops before any pod starts on an empty volume. The chart's own old
+claim is annotated `helm.sh/resource-policy: keep`; Helm leaves it in place,
+nothing mounts it any more, and the notes printed after `helm upgrade` point it
+out.
 
-pv="$(kubectl get pvc "$old" -o jsonpath='{.spec.volumeName}')"
-class="$(kubectl get pvc "$old" -o jsonpath='{.spec.storageClassName}')"
-size="$(kubectl get pvc "$old" -o jsonpath='{.spec.resources.requests.storage}')"
+What the old claim is worth depends on object storage. With S3 configured it
+holds nothing that cannot be fetched again: upgrade, let the new claims fill on
+demand, and delete the old claim once the pods are serving. Without S3 it holds
+the only copy of every plugin. In that case, before upgrading, bind its
+PersistentVolume to a claim with the name the StatefulSet will look for, so
+that replica 0 starts on the existing data instead of a new empty claim:
 
-# Keep the volume when its claim goes away, and stop the pod that mounts it.
-kubectl patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
-kubectl scale deploy/easyp-easyp-service --replicas=0
-kubectl delete pvc "$old"
+~~~shell
+NS=default                               # namespace of the release
+OLD_CLAIM=easyp-easyp-service-plugins     # or the claim existingClaim pointed at
+NEW_CLAIM=plugins-easyp-easyp-service-0   # what the StatefulSet expects for pod 0
 
-# Free the volume, then claim it under the StatefulSet's name.
-kubectl patch pv "$pv" --type=json -p '[{"op":"remove","path":"/spec/claimRef"}]'
-kubectl create -f - <<YAML
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: $new
-spec:
-  accessModes: [ReadWriteOnce]
-  storageClassName: "$class"
-  resources: {requests: {storage: "$size"}}
-  volumeName: "$pv"
-YAML
+PV=$(kubectl -n "$NS" get pvc "$OLD_CLAIM" -o jsonpath='{.spec.volumeName}')
+CLASS=$(kubectl get pv "$PV" -o jsonpath='{.spec.storageClassName}')
+CAPACITY=$(kubectl get pv "$PV" -o jsonpath='{.spec.capacity.storage}')
 
-# Give the chart the volume's real size, so its check against cacheMaxBytes
-# compares the disk that is actually there.
-helm upgrade "$release" oci://ghcr.io/easyp-tech/charts/easyp-service \
-  --version <new> --reuse-values \
-  --set persistence.existingClaim=null --set persistence.size="$size"
-```
+# Make the volume survive the loss of its claim, stop the pod using it, and
+# delete the old claim.
+kubectl patch pv "$PV" --type=merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl -n "$NS" scale deployment easyp-easyp-service --replicas=0
+kubectl -n "$NS" delete pvc "$OLD_CLAIM"
 
-`--reuse-values` works for this upgrade, with one thing to know. It does not
-merge the new chart's defaults: it replaces them with the old release's values,
-so every key added since — `autoscaling`, `persistence.retentionPolicy` — is
-absent rather than defaulted. The templates read an absent key as off (or, for
-retention, as Retain), so the release comes up as it was. Turning autoscaling on
-in the same upgrade is the exception: `--set autoscaling.enabled=true` brings
-that one key and none of its bounds, and the chart refuses it by name. Use
-`--reset-then-reuse-values` (Helm 3.14+) for that, which starts from the new
-defaults and applies the old release's values over them.
+# The volume is now Released; clear its claimRef so a new claim can bind it.
+kubectl patch pv "$PV" --type=merge -p '{"spec":{"claimRef":null}}'
+kubectl -n "$NS" create -f - <<JSON
+{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+ "metadata": {"name": "$NEW_CLAIM"},
+ "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "$CLASS",
+          "volumeName": "$PV", "resources": {"requests": {"storage": "$CAPACITY"}}}}
+JSON
 
-If the release was already upgraded and its pod started on an empty claim, the
-same steps apply with `kubectl scale statefulset/easyp-easyp-service
---replicas=0` in place of the Deployment, deleting the empty
-`plugins-easyp-easyp-service-0` alongside the old claim, and scaling back to one
-afterwards.
+# Upgrade with the volume's actual size, so the chart's cacheMaxBytes check is
+# made against the disk that is really there.
+helm upgrade easyp oci://ghcr.io/easyp-tech/charts/easyp-service --version <chart version> \
+  --reuse-values --set persistence.existingClaim=null --set persistence.size="$CAPACITY"
+~~~
 
-Tooling that addressed `deploy/<release>-easyp-service` — `kubectl rollout`,
-`kubectl logs`, dashboards, alert selectors on `kube_deployment_*` — needs
-`statefulset/` instead.
+If the upgrade already happened and pod 0 came up on a new, empty claim, the
+same steps apply with two changes: scale `statefulset/easyp-easyp-service` to
+zero instead of the Deployment, and delete the empty
+`plugins-easyp-easyp-service-0` together with the old claim before creating
+the replacement. Scale back to one replica at the end.
 
-### Autoscaling
+`--reuse-values` is fine for this upgrade, with one caveat. It does not merge
+the new chart's defaults; it uses the previous release's values in their place,
+so keys introduced since then, such as `autoscaling` and
+`persistence.retentionPolicy`, are missing rather than defaulted. The templates
+treat a missing `autoscaling` as off and a missing retention policy as Retain,
+so the release comes back as it was. The caveat is enabling autoscaling in the
+same upgrade: `--set autoscaling.enabled=true` supplies that one key without
+`minReplicas` or `maxReplicas`, and the chart refuses it and names the missing
+keys. For that, use `--reset-then-reuse-values` (Helm 3.14 or later), which
+starts from the new defaults and applies the old release's values on top.
 
-`autoscaling.enabled` renders a HorizontalPodAutoscaler on CPU — every
-generation is a plugin process charged to this container, so CPU is where load
-shows. It needs metrics-server; without it the HPA reports `<unknown>` and never
-scales. `replicaCount` is ignored while it is on, so `helm upgrade` does not
-reset what the HPA chose.
+Anything that referred to `deploy/<release>-easyp-service`, such as `kubectl
+rollout` and `kubectl logs` invocations, dashboards, or alerts built on
+`kube_deployment_*` metrics, has to refer to the StatefulSet instead
+(`statefulset/<release>-easyp-service`, `kube_statefulset_*`).
 
-Every limit in the service is per pod: the worker pool, the concurrent
-generation cap and the per-client rate limit. Capacity therefore scales with
-replicas, and so does what one client can use — a client whose requests land on
-N pods gets up to N times `rateLimit`. The Community plugin cap counts rows in
-the database and holds across replicas; the per-pod ceilings apply to each one.
+### Growing the plugin volumes
 
-### Resizing the plugin volumes
+Kubernetes does not allow changes to a StatefulSet's claim templates, so
+`helm upgrade` with a larger `persistence.size` is rejected. If the storage
+class supports volume expansion, grow the claims directly and then let Helm
+recreate the StatefulSet object around the running pods:
 
-A StatefulSet's claim templates are immutable, so raising `persistence.size`
-fails `helm upgrade`. With a storage class that allows expansion:
+~~~shell
+NS=default
+SIZE=50Gi
 
-```bash
-# 1. Grow the existing claims in place.
-for pvc in $(kubectl get pvc -l app.kubernetes.io/instance=easyp -o name); do
-  kubectl patch "$pvc" -p '{"spec":{"resources":{"requests":{"storage":"50Gi"}}}}'
-done
+# Expand every pod's claim.
+kubectl -n "$NS" get pvc -l app.kubernetes.io/instance=easyp -o name \
+  | xargs -I{} kubectl -n "$NS" patch {} --type=merge \
+      -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"$SIZE\"}}}}"
 
-# 2. Drop the StatefulSet object, leaving its pods and claims running.
-kubectl delete statefulset easyp-easyp-service --cascade=orphan
+# Remove only the StatefulSet object; --cascade=orphan leaves pods and claims.
+kubectl -n "$NS" delete sts easyp-easyp-service --cascade=orphan
 
-# 3. Create it again with the new template; it adopts the pods and claims.
-helm upgrade easyp ... --reuse-values --set persistence.size=50Gi
-```
+# Helm creates it again from the new template and it adopts the running pods.
+helm upgrade easyp oci://ghcr.io/easyp-tech/charts/easyp-service --reuse-values \
+  --set persistence.size="$SIZE"
+~~~
 
-Raise `config.registry.cacheMaxBytes` in the same upgrade if the extra room is
-meant for the cache.
+If the extra space is meant for the cache, raise `config.registry.cacheMaxBytes`
+in the same upgrade.
 
 ## Behind an ingress: `config.server.trustedProxies`
 
@@ -466,6 +475,7 @@ overrides the file.
 
 See `values.yaml`; every key is commented. The install-time checks in
 `_helpers.tpl` reject combinations that would otherwise fail confusingly at
-runtime — missing DSN, plaintext router against a TLS listener, a shared
-volume, more than one replica without object storage, grace period shorter than the generation timeout, an ingress
+runtime — missing DSN, plaintext router against a TLS listener, an access mode
+that would let pods share one plugin cache, several pods with no object storage
+to fill their caches, grace period shorter than the generation timeout, an ingress
 with no trusted proxies, peak generation buffers larger than the memory limit.

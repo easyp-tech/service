@@ -384,128 +384,6 @@ if expect_render "no memory limit skips the check" \
 fi
 
 echo
-echo "== rollout strategy =="
-
-# One workload kind in every storage mode. It used to be a Deployment, which had
-# to Recreate on a ReadWriteOnce claim: a rolling update started the replacement
-# first, and a replacement on another node waited on Multi-Attach forever. A
-# StatefulSet deletes the pod before starting its successor, so every mode rolls.
-# A Deployment reappearing here would bring that hang back with it.
-for mode in "claim per replica|" \
-            "emptyDir|--set persistence.enabled=false --set resources.limits.ephemeral-storage=30Gi"; do
-  what="${mode%%|*}"
-  read -r -a args <<<"${mode#*|}"
-
-  if expect_render "$what: a StatefulSet that rolls" ${args[@]+"${args[@]}"}; then
-    if grep -q "^kind: Deployment$" <<<"$out"; then
-      fail "$what: a StatefulSet that rolls: a Deployment rendered"
-    elif ! grep -q "^kind: StatefulSet$" <<<"$out"; then
-      fail "$what: a StatefulSet that rolls: no StatefulSet rendered"
-    elif ! grep -A1 "updateStrategy:" <<<"$out" | grep -q "type: RollingUpdate"; then
-      fail "$what: a StatefulSet that rolls: updateStrategy is not RollingUpdate"
-    else
-      pass "$what: a StatefulSet that rolls"
-    fi
-  fi
-done
-
-# A StatefulSet must name a governing Service that exists, or the API server
-# accepts it and the pods never get their DNS records.
-if expect_render "the StatefulSet names the headless Service the chart renders"; then
-  governing="$(grep -E '^  serviceName: ' <<<"$out" | awk '{print $2}')"
-  if [[ -n "$governing" ]] && grep -qE "^  name: ${governing}$" <<<"$out" && grep -q "clusterIP: None" <<<"$out"; then
-    pass "the StatefulSet names the headless Service the chart renders"
-  else
-    fail "the StatefulSet names the headless Service the chart renders: serviceName '$governing' has no headless Service"
-  fi
-fi
-
-# The headless Service carries the same selector labels as the real one, and the
-# ServiceMonitor selects Services by those labels. With a metrics port on both,
-# every pod would be scraped twice and every summed counter doubled.
-if expect_render "the headless Service does not publish metrics" \
-     --show-only templates/service-headless.yaml; then
-  if grep -q "name: metrics" <<<"$out"; then
-    fail "the headless Service does not publish metrics: it does, so the ServiceMonitor would scrape each pod twice"
-  else
-    pass "the headless Service does not publish metrics"
-  fi
-fi
-
-echo
-echo "== one volume per replica =="
-
-# Plenty of clusters have no ReadWriteMany class, or one too slow to execute
-# plugins from — and replicas must not share a cache anyway. Every replica gets
-# a ReadWriteOnce claim of its own from volumeClaimTemplates.
-S3=(--set config.registry.s3.bucket=plugins)
-
-if expect_render "every replica gets a claim of its own" \
-     "${S3[@]}" --set replicaCount=3; then
-  problems=""
-  grep -q "^kind: PersistentVolumeClaim$" <<<"$out" && problems="$problems a-standalone-claim-rendered"
-  grep -q "volumeClaimTemplates:" <<<"$out" || problems="$problems no-volumeClaimTemplates"
-  grep -q "persistentVolumeClaim:" <<<"$out" && problems="$problems pod-names-a-claim"
-  grep -A1 "accessModes:" <<<"$out" | grep -q "ReadWriteOnce" || problems="$problems not-ReadWriteOnce"
-  grep -qE "^  replicas: 3$" <<<"$out" || problems="$problems replicas-not-3"
-
-  if [[ -n "$problems" ]]; then
-    fail "every replica gets a claim of its own:$problems"
-  else
-    pass "every replica gets a claim of its own"
-  fi
-fi
-
-# Two pods on one volume corrupt the cache on a concurrent miss for the same
-# plugin, and it appears to work until then. Refused, not documented.
-expect_failure "a shared access mode is refused" "must be ReadWriteOnce or ReadWriteOncePod" \
-  --set persistence.accessMode=ReadWriteMany
-
-if expect_render "ReadWriteOncePod is accepted" \
-     --set persistence.accessMode=ReadWriteOncePod; then
-  pass "ReadWriteOncePod is accepted"
-fi
-
-# existingClaim was a value until the StatefulSet, and Helm ignores values
-# nothing reads. Ignored, an upgrade carrying it would mount an empty claim
-# while the named one — without S3, the only copy of every plugin — sat unused.
-expect_failure "the removed existingClaim is refused, not ignored" "persistence.existingClaim was removed" \
-  --set persistence.existingClaim=mine
-
-# An empty volume with nothing to fill it from fails every generation.
-expect_failure "several replicas without object storage are refused" "needs config.registry.s3.bucket" \
-  --set replicaCount=2
-
-expect_failure "several emptyDir replicas without object storage are refused" "needs config.registry.s3.bucket" \
-  --set replicaCount=2 --set persistence.enabled=false \
-  --set resources.limits.ephemeral-storage=30Gi
-
-# The HPA's ceiling is what matters: a pod it adds under load has to be able
-# to start.
-expect_failure "autoscaling without object storage is refused" "needs config.registry.s3.bucket" \
-  --set autoscaling.enabled=true
-
-expect_failure "autoscaling with no metric is refused" "an HPA with no metric never scales" \
-  "${S3[@]}" --set autoscaling.enabled=true \
-  --set autoscaling.targetCPUUtilizationPercentage=null
-
-expect_failure "a retention policy other than Retain or Delete is refused" "must be Retain or Delete" \
-  --set persistence.retentionPolicy.whenScaled=Keep
-
-# A replicas field alongside an HPA is reset by every `helm upgrade`, scaling the
-# workload back to replicaCount until the HPA notices.
-if expect_render "autoscaling leaves the replica count to the HPA" \
-     "${S3[@]}" --set autoscaling.enabled=true; then
-  if grep -qE "^  replicas:" <<<"$out"; then
-    fail "autoscaling leaves the replica count to the HPA: the workload still sets replicas"
-  elif ! grep -A3 "scaleTargetRef:" <<<"$out" | grep -q "kind: StatefulSet"; then
-    fail "autoscaling leaves the replica count to the HPA: the HPA does not target the StatefulSet"
-  else
-    pass "autoscaling leaves the replica count to the HPA"
-  fi
-fi
-
-echo
 echo "== network policy =="
 
 # On by default because this pod executes third-party binaries. The check is that
@@ -582,62 +460,6 @@ for case in "http://rustfs.easyp.svc:9000=9000" "http://minio=80" "https://stora
     fi
   fi
 done
-
-echo
-echo "== upgrading with --reuse-values =="
-
-# `helm upgrade --reuse-values` replaces the new chart's defaults with the old
-# release's values, so every key added since that release is absent rather than
-# defaulted. A template reading one as `.Values.new.key` fails with a nil pointer
-# and the upgrade stops. It did, for autoscaling, before anything checked it.
-#
-# Rendering against the old release's values.yaml alone is what the templates
-# see on that upgrade. The copy is needed because --reuse-values is a property
-# of an installed release; helm template has no way to ask for it.
-reuse_chart="$(mktemp -d -t easyp-reuse.XXXXXX)"
-cp -R "$CHART/." "$reuse_chart/"
-cp "$CHART/tests/values-1.0.4.yaml" "$reuse_chart/values.yaml"
-
-reuse() { helm template test "$reuse_chart" "${BASE[@]}" "$@"; }
-
-if out="$(reuse 2>&1)"; then
-  problems=""
-  grep -q "^kind: StatefulSet$" <<<"$out" || problems="$problems no-StatefulSet"
-  grep -q "^kind: HorizontalPodAutoscaler$" <<<"$out" && problems="$problems an-HPA-nobody-asked-for"
-  grep -qE "^  replicas: 1$" <<<"$out" || problems="$problems replicas-not-1"
-
-  if [[ -n "$problems" ]]; then
-    fail "an upgrade from 1.0.4 with --reuse-values renders:$problems"
-  else
-    pass "an upgrade from 1.0.4 with --reuse-values renders"
-  fi
-else
-  fail "an upgrade from 1.0.4 with --reuse-values renders"$'\n'"$out"
-fi
-
-# Turning autoscaling on in the same upgrade brings one key of the map and none
-# of its defaults. Refused by name, rather than an HPA with no bounds.
-if out="$(reuse --set autoscaling.enabled=true --set config.registry.s3.bucket=plugins 2>&1)"; then
-  fail "a partial autoscaling map is refused by name: it rendered"
-elif grep -qF "needs autoscaling.minReplicas and autoscaling.maxReplicas" <<<"$out"; then
-  pass "a partial autoscaling map is refused by name"
-else
-  fail "a partial autoscaling map is refused by name: failed some other way"$'\n'"$out"
-fi
-
-# One retention key set, the other absent: the absent one is Retain, which is
-# also what Kubernetes would pick, not an empty field the API server rejects.
-if out="$(reuse --set persistence.retentionPolicy.whenScaled=Delete 2>&1)"; then
-  if grep -q "whenDeleted: Retain" <<<"$out" && grep -q "whenScaled: Delete" <<<"$out"; then
-    pass "a partial retention policy fills the rest with Retain"
-  else
-    fail "a partial retention policy fills the rest with Retain: $(grep -A2 'persistentVolumeClaimRetentionPolicy' <<<"$out" | tr '\n' ' ')"
-  fi
-else
-  fail "a partial retention policy fills the rest with Retain"$'\n'"$out"
-fi
-
-rm -rf "$reuse_chart"
 
 echo
 echo "== install paths a customer actually takes =="
@@ -955,6 +777,237 @@ else
   fail "the default image tag is shaped like a published release: Chart.appVersion is '$app_version', releases are tagged v0.0.0"
 fi
 
+heading() { printf '\n== %s ==\n' "$1"; }
+
+# pick KIND [NAME]: from rendered output on stdin, print every document of that
+# kind, or only the one whose metadata.name is NAME. A comment after a value
+# (`kind: StatefulSet # ...`) is fine: awk sees it as extra fields.
+pick() {
+  awk -v want_kind="$1" -v want_name="${2:-}" '
+    function emit() {
+      if (kind == want_kind && (want_name == "" || name == want_name)) printf "%s", doc
+      doc = ""; kind = ""; name = ""; in_meta = 0
+    }
+    /^---/       { emit(); next }
+                 { doc = doc $0 "\n" }
+    /^kind:/     { kind = $2 }
+    /^metadata:/ { in_meta = 1; next }
+    /^[^ #]/     { in_meta = 0 }
+    in_meta && name == "" && /^  name:/ { name = $2 }
+    END          { emit() }'
+}
+
+heading "the StatefulSet and its headless Service"
+
+# A rolling update on ReadWriteOnce claims only works when the old pod is gone
+# before its replacement asks for the volume. A StatefulSet works in that order;
+# a Deployment starts the new pod first, and if that pod lands on another node
+# it waits for the volume forever. The emptyDir path renders a different
+# volumes block, so both storage modes are checked.
+rolls() {
+  local what="$1: a StatefulSet with RollingUpdate, no Deployment"; shift
+  expect_render "$what" "$@" || return 0
+  local workload
+  workload="$(pick StatefulSet <<<"$out")"
+  if [[ -n "$(pick Deployment <<<"$out")" ]]; then
+    fail "$what: a Deployment is rendered"
+  elif [[ -z "$workload" ]]; then
+    fail "$what: no StatefulSet is rendered"
+  elif ! grep -A1 '^  updateStrategy:' <<<"$workload" | grep -q 'type: RollingUpdate'; then
+    fail "$what: updateStrategy is not RollingUpdate"
+  else
+    pass "$what"
+  fi
+}
+
+rolls "claim per pod" --set persistence.enabled=true
+rolls "emptyDir" --set persistence.enabled=false --set resources.limits.ephemeral-storage=30Gi
+
+# The API server accepts a serviceName that matches no Service, and the pods
+# then get no DNS records. The name must resolve to a Service the chart renders,
+# and that Service must be headless.
+#
+# That Service shares the main Service's selector labels, which is what the
+# ServiceMonitor matches on. A metrics port on it would make every pod two
+# scrape targets and double every sum taken over them, so gRPC is all it lists.
+if expect_render "serviceName resolves to a headless Service"; then
+  governing="$(pick StatefulSet <<<"$out" | awk '$1 == "serviceName:" {print $2; exit}')"
+  headless="$(pick Service "$governing" <<<"$out")"
+
+  if [[ -z "$governing" ]]; then
+    fail "serviceName resolves to a headless Service: the StatefulSet has no serviceName"
+  elif [[ -z "$headless" ]]; then
+    fail "serviceName resolves to a headless Service: nothing is called '$governing'"
+  elif ! grep -qE '^  clusterIP: None( |$)' <<<"$headless"; then
+    fail "serviceName resolves to a headless Service: '$governing' has a cluster IP"
+  else
+    pass "serviceName resolves to a headless Service"
+
+    ports="$(awk '/^  ports:/ {on = 1} on && /^  [a-zA-Z]/ && !/^  ports:/ {on = 0} on' <<<"$headless")"
+    names="$(grep -oE 'name: [a-z0-9-]+' <<<"$ports" | tr '\n' ' ')"
+    if [[ "$names" == "name: grpc " ]]; then
+      pass "the headless Service publishes gRPC and nothing else"
+    else
+      fail "the headless Service publishes gRPC and nothing else: its ports are '${names:-none}'"
+    fi
+  fi
+fi
+
+heading "a claim per replica"
+
+object_storage=(--set config.registry.s3.bucket=plugins)
+
+# Shared storage is not something to count on: many clusters offer no
+# ReadWriteMany class at all, others only a network filesystem too slow to run
+# plugin binaries from, and pods must not share a cache in any case. Each pod
+# gets a ReadWriteOnce claim of its own from volumeClaimTemplates instead,
+# under the volume name the container mounts.
+if expect_render "three replicas get three claims from one template" "${object_storage[@]}" --set replicaCount=3; then
+  workload="$(pick StatefulSet <<<"$out")"
+  claims="$(sed -n '/^  volumeClaimTemplates:/,$p' <<<"$workload")"
+  issues=""
+  [[ -z "$(pick PersistentVolumeClaim <<<"$out")" ]] || issues+="; a standalone PersistentVolumeClaim is rendered"
+  grep -qE '^  replicas: 3$' <<<"$workload" || issues+="; replicas is not 3"
+  [[ -n "$claims" ]] || issues+="; there are no volumeClaimTemplates"
+  grep -q 'name: plugins' <<<"$claims" || issues+="; no claim template is named plugins, the volume the container mounts"
+  grep -A1 'accessModes:' <<<"$claims" | grep -qE -- '- ReadWriteOnce$' || issues+="; the claims are not ReadWriteOnce"
+  ! grep -q 'persistentVolumeClaim:' <<<"$workload" || issues+="; the pod template mounts a claim by name"
+
+  if [[ -z "$issues" ]]; then
+    pass "three replicas get three claims from one template"
+  else
+    fail "three replicas get three claims from one template$issues"
+  fi
+fi
+
+# A shared volume is where the corruption happens, and everything looks fine
+# until two pods miss the same plugin at the same moment. Refused outright.
+for shared in ReadWriteMany ReadOnlyMany; do
+  expect_failure "persistence.accessMode=$shared is refused" "use ReadWriteOnce or ReadWriteOncePod" --set "persistence.accessMode=$shared"
+done
+
+if expect_render "ReadWriteOncePod is accepted and reaches the claims" --set persistence.accessMode=ReadWriteOncePod; then
+  if grep -qE -- '- ReadWriteOncePod$' <<<"$(pick StatefulSet <<<"$out")"; then
+    pass "ReadWriteOncePod is accepted and reaches the claims"
+  else
+    fail "ReadWriteOncePod is accepted and reaches the claims: the claim template asks for something else"
+  fi
+fi
+
+# existingClaim belongs to the Deployment-based chart. Helm passes over values no
+# template reads, so ignoring it would start an upgrade on a new, empty claim
+# while the named one, without S3 the only copy of the plugins, sat unmounted.
+expect_failure "persistence.existingClaim is refused rather than ignored" "persistence.existingClaim is no longer supported" --set persistence.existingClaim=mine
+
+# Each pod beyond the first starts with an empty cache, and only object storage
+# fills it. What counts is the most pods there can be: replicaCount, or the
+# HPA's ceiling once autoscaling is on.
+without_s3() {
+  local what="$1"; shift
+  expect_failure "$what without object storage is refused" "requires config.registry.s3.bucket" "$@"
+}
+
+without_s3 "two replicas on claims" --set replicaCount=2
+without_s3 "two replicas on emptyDir" --set replicaCount=2 --set persistence.enabled=false --set resources.limits.ephemeral-storage=30Gi
+without_s3 "an autoscaler allowed up to six replicas" --set autoscaling.enabled=true
+
+if expect_render "an autoscaler capped at one replica needs no object storage" --set autoscaling.enabled=true --set autoscaling.minReplicas=1 --set autoscaling.maxReplicas=1; then
+  pass "an autoscaler capped at one replica needs no object storage"
+fi
+
+expect_failure "a retention action other than Retain or Delete is refused" "accepts Retain or Delete" --set persistence.retentionPolicy.whenScaled=Keep
+
+heading "autoscaling"
+
+hpa_on=("${object_storage[@]}" --set autoscaling.enabled=true)
+
+# An HPA with nothing to measure, bounds the wrong way round, or a utilisation
+# target with no request to measure it against is accepted by the API server
+# and then never scales. Each is refused at render time instead.
+expect_failure "autoscaling with no target is refused" "autoscaling is enabled with no target" "${hpa_on[@]}" --set autoscaling.targetCPUUtilizationPercentage=null
+expect_failure "minReplicas above maxReplicas is refused" "is below autoscaling.minReplicas" "${hpa_on[@]}" --set autoscaling.minReplicas=7
+expect_failure "a CPU target without a CPU request is refused" "resources.requests.cpu" "${hpa_on[@]}" --set resources.requests.cpu=null
+
+# With the HPA in charge, a replica count on the StatefulSet would be applied
+# again by every helm upgrade, scaling back to replicaCount until the HPA
+# noticed. The HPA has to point at the StatefulSet by name and carry the
+# defaults from values.yaml.
+if expect_render "the HPA, not the StatefulSet, holds the replica count" "${hpa_on[@]}"; then
+  workload="$(pick StatefulSet <<<"$out")"
+  hpa="$(pick HorizontalPodAutoscaler <<<"$out")"
+  workload_name="$(awk '$1 == "name:" {print $2; exit}' <<<"$workload")"
+  target="$(grep -A3 '^  scaleTargetRef:' <<<"$hpa")"
+  what="the HPA, not the StatefulSet, holds the replica count"
+
+  if [[ -z "$hpa" ]]; then
+    fail "$what: no HorizontalPodAutoscaler is rendered"
+  elif grep -qE '^  replicas:' <<<"$workload"; then
+    fail "$what: the StatefulSet still sets replicas"
+  elif ! grep -q 'kind: StatefulSet' <<<"$target" || ! grep -qE "name: ${workload_name}([,} ]|$)" <<<"$target"; then
+    fail "$what: scaleTargetRef is not the StatefulSet ${workload_name}"$'\n'"$target"
+  elif ! grep -qE '^  minReplicas: 2$' <<<"$hpa" || ! grep -qE '^  maxReplicas: 6$' <<<"$hpa"; then
+    fail "$what: the bounds are not the values.yaml defaults, 2 and 6"
+  elif ! grep -A3 '^  metrics:' <<<"$hpa" | grep 'name: cpu' | grep -q 'averageUtilization: 70'; then
+    fail "$what: no CPU target at 70%"$'\n'"$(grep -A3 '^  metrics:' <<<"$hpa")"
+  else
+    pass "$what"
+  fi
+fi
+
+heading "upgrading a 1.0.4 release with --reuse-values"
+
+# --reuse-values gives the templates the previous release's values in place of
+# this chart's defaults, so every key added since 1.0.4 is missing rather than
+# defaulted, and a template that reads one carelessly stops the upgrade with a
+# nil pointer. helm template has no --reuse-values; a copy of the chart whose
+# values.yaml is the 1.0.4 one shows the templates what that upgrade would.
+chart_1_0_4="$(mktemp -d -t easyp-chart-1.0.4.XXXXXX)"
+cp -R "$CHART/." "$chart_1_0_4/"
+cp "$CHART/tests/values-1.0.4.yaml" "$chart_1_0_4/values.yaml"
+
+# on_1_0_4 CHECK ARGS...: run expect_render or expect_failure against that copy.
+on_1_0_4() {
+  local CHART="$chart_1_0_4"
+  "$@"
+}
+
+if on_1_0_4 expect_render "1.0.4 values: one replica on a claim, no HPA, no retention field"; then
+  workload="$(pick StatefulSet <<<"$out")"
+  issues=""
+  [[ -n "$workload" ]] || issues+="; no StatefulSet"
+  grep -qE '^  replicas: 1$' <<<"$workload" || issues+="; replicas is not 1"
+  grep -q '^  volumeClaimTemplates:' <<<"$workload" || issues+="; no claim template, though 1.0.4 had persistence on"
+  [[ -z "$(pick HorizontalPodAutoscaler <<<"$out")" ]] || issues+="; an HPA nobody asked for"
+  ! grep -q 'persistentVolumeClaimRetentionPolicy' <<<"$workload" || issues+="; a retention policy the 1.0.4 values never set"
+
+  if [[ -z "$issues" ]]; then
+    pass "1.0.4 values: one replica on a claim, no HPA, no retention field"
+  else
+    fail "1.0.4 values: one replica on a claim, no HPA, no retention field$issues"
+  fi
+fi
+
+# Turning autoscaling on in the same upgrade brings the one key and none of its
+# bounds. The refusal has to name what is missing, not render an HPA without it.
+on_1_0_4 expect_failure "1.0.4 values plus autoscaling.enabled=true: the missing bounds are named" \
+  "without autoscaling.minReplicas and autoscaling.maxReplicas" \
+  --set autoscaling.enabled=true "${object_storage[@]}"
+
+on_1_0_4 without_s3 "1.0.4 values with two replicas" --set replicaCount=2
+
+# One retention key given and the other missing: the missing one must come out
+# as Retain, which is also what Kubernetes would choose, never as an empty value
+# the API server rejects.
+if on_1_0_4 expect_render "1.0.4 values plus one retention key: the other is Retain" --set persistence.retentionPolicy.whenScaled=Delete; then
+  policy="$(pick StatefulSet <<<"$out" | grep -A2 '^  persistentVolumeClaimRetentionPolicy:')"
+  if grep -q 'whenDeleted: Retain' <<<"$policy" && grep -q 'whenScaled: Delete' <<<"$policy"; then
+    pass "1.0.4 values plus one retention key: the other is Retain"
+  else
+    fail "1.0.4 values plus one retention key: the other is Retain: got '$(tr '\n' ' ' <<<"$policy")'"
+  fi
+fi
+
+rm -rf "$chart_1_0_4"
 
 echo
 if [[ $failures -gt 0 ]]; then

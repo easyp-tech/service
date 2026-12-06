@@ -1,46 +1,31 @@
-{{- if eq (include "easyp-service.autoscalingEnabled" .) "true" }}
-{{/*
-Scales on CPU because the work is CPU: every generation is a plugin process
-running inside this container, so its usage is charged here. Memory is offered
-but off by default — the buffers it would react to are bounded by
-maxConcurrentGenerations per pod, and freed as soon as a response is sent, so it
-tracks CPU without adding anything.
-
-Needs metrics-server. Without it the HPA exists, reports <unknown> and scales
-nothing, which is why NOTES.txt names it.
-*/}}
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+{{- if include "easyp-service.hpaEnabled" . }}
+{{- /*
+CPU is the default signal: a generation runs the plugin as a child process of
+this container, so the work is billed to this pod's CPU. A memory target can be
+added, though it tells the HPA little more. Generation buffers are bounded per
+pod by maxConcurrentGenerations and released once the response is sent, so
+memory rises and falls with CPU. Requires metrics-server: without it the HPA is
+created, reports <unknown> targets and never changes the replica count, which
+is why NOTES.txt mentions it.
+*/ -}}
+{{- $scaling := .Values.autoscaling }}
+apiVersion: autoscaling/v2 # GA since Kubernetes 1.23
+kind: HorizontalPodAutoscaler # rendered only with autoscaling.enabled
 metadata:
   name: {{ include "easyp-service.fullname" . }}
   labels:
     {{- include "easyp-service.labels" . | nindent 4 }}
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: StatefulSet
-    name: {{ include "easyp-service.fullname" . }}
-  minReplicas: {{ .Values.autoscaling.minReplicas }}
-  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
-  metrics:
-    {{- with .Values.autoscaling.targetCPUUtilizationPercentage }}
-    - type: Resource
-      resource:
-        name: cpu
-        target:
-          type: Utilization
-          averageUtilization: {{ . }}
-    {{- end }}
-    {{- with .Values.autoscaling.targetMemoryUtilizationPercentage }}
-    - type: Resource
-      resource:
-        name: memory
-        target:
-          type: Utilization
-          averageUtilization: {{ . }}
-    {{- end }}
-  {{- with .Values.autoscaling.behavior }}
-  behavior:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-{{- end }}
+spec: # bounds and targets from .Values.autoscaling
+  scaleTargetRef: {apiVersion: apps/v1, kind: StatefulSet, name: {{ include "easyp-service.fullname" . }}}
+  minReplicas: {{ $scaling.minReplicas }}
+  maxReplicas: {{ $scaling.maxReplicas }}
+  metrics: # one Resource metric for each target that is set
+    {{- range $resource, $percent := dict "cpu" $scaling.targetCPUUtilizationPercentage "memory" $scaling.targetMemoryUtilizationPercentage }}
+    {{- if $percent }}
+    - {type: Resource, resource: {name: {{ $resource }}, target: {type: Utilization, averageUtilization: {{ $percent }}}}}
+    {{- end -}}
+    {{- end -}}
+  {{- with $scaling.behavior }}
+  behavior: {{- toYaml . | nindent 4 }}
+  {{- end -}}
+{{- end -}}

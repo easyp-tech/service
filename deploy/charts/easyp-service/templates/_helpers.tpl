@@ -89,26 +89,9 @@ what a cert-manager CA issuer produces.
 {{- end }}
 {{- end }}
 
-{{/*
-Whether autoscaling is on, read so that an absent autoscaling map means off.
-
-`helm upgrade --reuse-values` replaces this chart's defaults with the previous
-release's values, so a release installed before a key existed arrives without
-it — and `.Values.autoscaling.enabled` on a missing map is a nil-pointer
-failure that stops the upgrade. Absent is what an older release was: off.
-
-Every value added after 1.0.4 is read this way or through `with`, which skips a
-missing one. tests/values-1.0.4.yaml pins it: the templates must render against
-that release's values alone.
-*/}}
-{{- define "easyp-service.autoscalingEnabled" -}}
-{{- dig "autoscaling" "enabled" false .Values.AsMap -}}
-{{- end }}
-
 {{- define "easyp-service.mutualTLS" -}}
 {{- and .Values.tls.enabled (ne .Values.tls.clientCASecret "-") -}}
 {{- end }}
-
 
 {{/*
 Converts a Kubernetes quantity like "25Gi" to plain bytes, so that the volume
@@ -185,86 +168,8 @@ nothing but a log line to say so.
 {{- fail "easyp-service: secrets.create is true but secrets.data.DB_POSTGRES_DSN is empty." }}
 {{- end }}
 
-{{- /*
-Replicas never share a volume. Unpacking a plugin is serialised by an in-process
-lock only, so two pods on one ReadWriteMany claim race on a concurrent miss for
-the same plugin and corrupt it — and each applies cacheMaxBytes to the same
-bytes on its own. Refused rather than documented, because it appears to work.
-*/}}
-{{- /*
-persistence.existingClaim was a value until the chart moved to a StatefulSet,
-and Helm ignores values nothing reads. Ignored, an upgrade carrying it would
-mount a fresh, empty claim while the one named here — without S3, the only copy
-of every plugin — sat unmounted, and nothing would say so.
-*/}}
-{{- if .Values.persistence.existingClaim }}
-{{- fail (printf "easyp-service: persistence.existingClaim was removed; every replica now gets a claim of its own from the StatefulSet's volumeClaimTemplates, named plugins-%s-N. To keep the data in %q, rebind its PersistentVolume to plugins-%s-0 (see the chart README, \"Upgrading from a release that rendered a Deployment\"), then unset persistence.existingClaim." (include "easyp-service.fullname" .) .Values.persistence.existingClaim (include "easyp-service.fullname" .)) }}
-{{- end }}
-
-{{- if not (has .Values.persistence.accessMode (list "ReadWriteOnce" "ReadWriteOncePod")) }}
-{{- fail (printf "easyp-service: persistence.accessMode must be ReadWriteOnce or ReadWriteOncePod, got %q. Replicas must not share a plugin cache: pods unpacking the same plugin at once corrupt it. Each replica gets a claim of its own instead." .Values.persistence.accessMode) }}
-{{- end }}
-
-{{- /*
-With autoscaling the ceiling is what counts: a pod the HPA adds under load has
-to be able to start.
-*/}}
-{{- $autoscaling := eq (include "easyp-service.autoscalingEnabled" .) "true" }}
-{{- /* Not ternary: it evaluates both branches, and the HPA's may not exist. */}}
-{{- $maxReplicas := int .Values.replicaCount }}
-{{- if $autoscaling }}
-{{- $maxReplicas = int .Values.autoscaling.maxReplicas }}
-{{- end }}
-{{- if gt $maxReplicas 1 }}
-{{- /*
-Every replica's volume starts empty. Without S3 the plugins directory is the one
-copy of every plugin, so a second replica would have none and fail every
-generation with NotFound.
-*/}}
-{{- if not .Values.config.registry.s3.bucket }}
-{{- fail "easyp-service: more than one replica needs config.registry.s3.bucket. Each replica's cache starts empty and object storage is the only thing that fills it; without S3 the plugins directory is the sole copy of every plugin, and only one replica can hold it." }}
-{{- end }}
-{{- end }}
-
-{{- if $autoscaling }}
-{{- /*
-Present but partial: `--reuse-values --set autoscaling.enabled=true` on a release
-from before autoscaling existed carries that one key and none of the defaults.
-Refused rather than guessed, so the numbers live in values.yaml alone.
-*/}}
-{{- if not (and (hasKey .Values.autoscaling "minReplicas") (hasKey .Values.autoscaling "maxReplicas")) }}
-{{- fail "easyp-service: autoscaling.enabled needs autoscaling.minReplicas and autoscaling.maxReplicas. A --reuse-values upgrade from a release that predates autoscaling carries none of its defaults; upgrade with --reset-then-reuse-values, or set both." }}
-{{- end }}
-{{- if gt (int .Values.autoscaling.minReplicas) (int .Values.autoscaling.maxReplicas) }}
-{{- fail (printf "easyp-service: autoscaling.minReplicas (%d) exceeds autoscaling.maxReplicas (%d)." (int .Values.autoscaling.minReplicas) (int .Values.autoscaling.maxReplicas)) }}
-{{- end }}
-{{- if not (or .Values.autoscaling.targetCPUUtilizationPercentage .Values.autoscaling.targetMemoryUtilizationPercentage) }}
-{{- fail "easyp-service: autoscaling.enabled needs targetCPUUtilizationPercentage or targetMemoryUtilizationPercentage; an HPA with no metric never scales." }}
-{{- end }}
-{{- /*
-Utilisation is a percentage of the request. Without one the HPA reports
-<unknown> and holds at whatever it last had, which looks like a quiet day.
-*/}}
-{{- if .Values.autoscaling.targetCPUUtilizationPercentage }}
-{{- if not (and .Values.resources.requests .Values.resources.requests.cpu) }}
-{{- fail "easyp-service: autoscaling.targetCPUUtilizationPercentage needs resources.requests.cpu; utilisation is measured against the request." }}
-{{- end }}
-{{- end }}
-{{- if .Values.autoscaling.targetMemoryUtilizationPercentage }}
-{{- if not (and .Values.resources.requests .Values.resources.requests.memory) }}
-{{- fail "easyp-service: autoscaling.targetMemoryUtilizationPercentage needs resources.requests.memory; utilisation is measured against the request." }}
-{{- end }}
-{{- end }}
-{{- end }}
-
-{{- with .Values.persistence.retentionPolicy }}
-{{- range $when := list "whenDeleted" "whenScaled" }}
-{{- /* A key left out means Retain, as the StatefulSet renders it. */}}
-{{- if and (hasKey $.Values.persistence.retentionPolicy $when) (not (has (index $.Values.persistence.retentionPolicy $when) (list "Retain" "Delete"))) }}
-{{- fail (printf "easyp-service: persistence.retentionPolicy.%s must be Retain or Delete." $when) }}
-{{- end }}
-{{- end }}
-{{- end }}
+{{- include "easyp-service.checkPluginStorage" . }}
+{{- include "easyp-service.checkReplicaLimits" . }}
 
 {{/*
 Eviction triggers at cacheMaxBytes, so whatever the cache is written to has to
@@ -411,4 +316,141 @@ so nothing caught it.
 {{- end }}
 {{- end }}
 
+{{- end }}
+
+{{/*
+The headless Service named in the StatefulSet's spec.serviceName. One
+definition serves both objects, so the reference cannot point at a Service
+that is not rendered.
+*/}}
+{{- define "easyp-service.headlessName" -}}
+{{- include "easyp-service.fullname" . }}-headless
+{{- end }}
+
+{{/*
+How kubectl addresses the workload, for the commands NOTES.txt prints.
+*/}}
+{{- define "easyp-service.kubectlTarget" -}}
+statefulset/{{ include "easyp-service.fullname" . }}
+{{- end }}
+
+{{/*
+Renders "true" when the chart should create a HorizontalPodAutoscaler and
+nothing otherwise, so callers can write `if include "easyp-service.hpaEnabled" .`.
+
+The autoscaling map may be missing altogether. `helm upgrade --reuse-values`
+reuses the previous release's values in place of this chart's defaults, and a
+release installed before the chart had autoscaling has no such map; reading
+.Values.autoscaling.enabled directly would then abort the render. A missing map
+therefore means off. The flag is compared as text so that a string "false"
+given with --set-string does not count as on.
+*/}}
+{{- define "easyp-service.hpaEnabled" -}}
+{{- $autoscaling := .Values.autoscaling | default dict -}}
+{{- if eq (printf "%v" $autoscaling.enabled) "true" }}true{{ end -}}
+{{- end }}
+
+{{/*
+Install-time refusals for the plugin cache volume; called from
+easyp-service.validate.
+*/}}
+{{- define "easyp-service.checkPluginStorage" -}}
+{{- $persistence := .Values.persistence -}}
+{{- $fullname := include "easyp-service.fullname" . -}}
+
+{{- /*
+existingClaim is how the Deployment-based chart mounted a claim the operator had
+created. The StatefulSet creates its own claims, and Helm accepts a key that no
+template reads without complaint: the release would start on a new, empty
+volume and leave the named claim, possibly the only copy of the plugins,
+unmounted. So the old key is an error, not a no-op.
+*/ -}}
+{{- with $persistence.existingClaim -}}
+{{- fail (printf "easyp-service: persistence.existingClaim is no longer supported: each replica gets a claim created by the StatefulSet, plugins-%s-<ordinal>, so %q would not be mounted. To carry its plugins over, bind its PersistentVolume to a claim named plugins-%s-0 before upgrading (chart README, \"Moving from the Deployment-based chart\"), then drop persistence.existingClaim from the values." $fullname . $fullname) -}}
+{{- end -}}
+
+{{- /*
+Only modes that tie a volume to a single node or pod. Unpacking a plugin is
+guarded by a lock inside one process, which means nothing to a second pod: on a
+shared volume two pods can unpack the same plugin at the same moment and leave
+a broken tree, and each would apply cacheMaxBytes to files the other also
+counts.
+*/ -}}
+{{- $singleWriter := list "ReadWriteOnce" "ReadWriteOncePod" -}}
+{{- if not (has $persistence.accessMode $singleWriter) -}}
+{{- fail (printf "easyp-service: persistence.accessMode %q is not supported; use ReadWriteOnce or ReadWriteOncePod. Every replica keeps a plugin cache of its own, because pods unpacking the same plugin into one shared volume corrupt it." $persistence.accessMode) -}}
+{{- end -}}
+
+{{- /*
+Kubernetes knows two retention actions. A key that is absent is rendered as
+Retain by the StatefulSet template, so only keys that are present are checked.
+*/ -}}
+{{- range $field, $action := $persistence.retentionPolicy | default dict -}}
+{{- if and (has $field (list "whenDeleted" "whenScaled")) (not (has $action (list "Retain" "Delete"))) -}}
+{{- fail (printf "easyp-service: persistence.retentionPolicy.%s accepts Retain or Delete, not %v." $field $action) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Replica count and autoscaler settings; called from easyp-service.validate.
+*/}}
+{{- define "easyp-service.checkReplicaLimits" -}}
+{{- /* The most pods that can run at once: replicaCount, or the HPA's ceiling. */ -}}
+{{- $peak := .Values.replicaCount | int -}}
+{{- if include "easyp-service.hpaEnabled" . -}}
+{{- $hpa := .Values.autoscaling -}}
+
+{{- /*
+`--reuse-values` keeps the old release's values instead of this chart's
+defaults, so on a release installed before autoscaling existed,
+`--set autoscaling.enabled=true` brings the switch and no bounds. They are
+refused rather than invented here, which would hide defaults outside
+values.yaml.
+*/ -}}
+{{- $missing := list -}}
+{{- range $bound := list "minReplicas" "maxReplicas" -}}
+{{- if not (hasKey $hpa $bound) -}}
+{{- $missing = append $missing (printf "autoscaling.%s" $bound) -}}
+{{- end -}}
+{{- end -}}
+{{- with $missing -}}
+{{- fail (printf "easyp-service: autoscaling is enabled without %s. A --reuse-values upgrade from a release that predates autoscaling has only the keys passed with --set; set the bounds as well, or upgrade with --reset-then-reuse-values to start from this chart's defaults." (join " and " .)) -}}
+{{- end -}}
+{{- $floor := $hpa.minReplicas | int -}}
+{{- $peak = $hpa.maxReplicas | int -}}
+{{- if lt $peak $floor -}}
+{{- fail (printf "easyp-service: autoscaling.maxReplicas (%d) is below autoscaling.minReplicas (%d)." $peak $floor) -}}
+{{- end -}}
+
+{{- /*
+A utilisation target is a percentage of the container's request, so every
+target needs its request; without one the HPA reports <unknown> and stops
+scaling, which is easy to mistake for a quiet period. With no target at all
+there is nothing for it to act on.
+*/ -}}
+{{- $requests := .Values.resources.requests | default dict -}}
+{{- $targets := dict "cpu" $hpa.targetCPUUtilizationPercentage "memory" $hpa.targetMemoryUtilizationPercentage -}}
+{{- $active := 0 -}}
+{{- range $resource, $percent := $targets -}}
+{{- if $percent -}}
+{{- $active = add1 $active -}}
+{{- if not (index $requests $resource) -}}
+{{- fail (printf "easyp-service: autoscaling targets %s utilisation, which Kubernetes measures as a share of resources.requests.%s; that request has to be set." $resource $resource) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $active 0 -}}
+{{- fail "easyp-service: autoscaling is enabled with no target; set autoscaling.targetCPUUtilizationPercentage or autoscaling.targetMemoryUtilizationPercentage, or the HPA has nothing to scale on." -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+Past one pod, every pod but the first starts with an empty plugin cache that
+only object storage can fill. Without S3 the plugin files exist on a single
+volume, and the other pods would fail every generation.
+*/ -}}
+{{- if and (gt $peak 1) (not .Values.config.registry.s3.bucket) -}}
+{{- fail "easyp-service: more than one pod (replicaCount, or autoscaling.maxReplicas while autoscaling is on) requires config.registry.s3.bucket. A new pod's plugin cache starts empty and is filled from object storage; without S3 the plugins exist only on one pod's volume." -}}
+{{- end -}}
 {{- end }}

@@ -2,12 +2,12 @@
 
 Watch it come up:
 
-  kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "easyp-service.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} rollout status {{ include "easyp-service.kubectlTarget" . }}
 
 If the pod restarts immediately, the cause is almost always configuration and it
 is printed on the first line of the log, not in the pod events:
 
-  kubectl -n {{ .Release.Namespace }} logs statefulset/{{ include "easyp-service.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} logs {{ include "easyp-service.kubectlTarget" . }}
 
 Three things worth checking before you call it done:
 
@@ -23,7 +23,7 @@ Three things worth checking before you call it done:
 {{- else }}
 1. LICENSE — a key was supplied. Confirm it was accepted:
 
-   kubectl -n {{ .Release.Namespace }} logs statefulset/{{ include "easyp-service.fullname" . }} | grep -i licen
+   kubectl -n {{ .Release.Namespace }} logs {{ include "easyp-service.kubectlTarget" . }} | grep -i licen
 {{- end }}
 
 {{ if not (hasKey .Values.secrets.data "AUTH_WRITE_TOKENS") }}
@@ -65,7 +65,7 @@ Three things worth checking before you call it done:
 PLUGIN CACHE IS ON NODE DISK.
 
   persistence is disabled, so each pod keeps its own copy of the plugin cache in
-  an emptyDir, lost with the pod. The space is the node's, and it is charged per
+  an emptyDir that goes away with the pod. That space comes from the node and counts per
   replica rather than once:
 
     {{ .Values.replicaCount }} × {{ .Values.persistence.ephemeralSizeLimit }} across the nodes these pods land on
@@ -74,38 +74,6 @@ PLUGIN CACHE IS ON NODE DISK.
   resources.limits.ephemeral-storage on the pod — so an overrun evicts the pod
   responsible rather than a neighbour. Neither reserves node capacity for you;
   resources.requests.ephemeral-storage is what the scheduler actually reads.
-{{- end }}
-
-{{- if .Values.persistence.enabled }}
-
-PLUGIN CACHE IS ONE VOLUME PER REPLICA.
-
-  Each pod has its own {{ .Values.persistence.size }} claim (plugins-{{ include "easyp-service.fullname" . }}-N) and fills it
-  from object storage on first use, so a new replica starts cold. Resizing
-  cannot go through `helm upgrade` — the claim template is immutable; see the
-  chart README, "Resizing the plugin volumes".
-{{- /*
-Releases before the StatefulSet created one claim, <fullname>-plugins, and kept
-it on removal. Nothing mounts it any more; without S3 it holds the only copy of
-every plugin, which is worth saying at the moment it stops being used.
-*/}}
-{{- $legacy := printf "%s-plugins" (include "easyp-service.fullname" .) }}
-{{- if and .Release.IsUpgrade (lookup "v1" "PersistentVolumeClaim" .Release.Namespace $legacy) }}
-
-  THE PREVIOUS CLAIM, {{ $legacy }}, IS NO LONGER MOUNTED. It was kept, not
-  deleted.{{ if not .Values.config.registry.s3.bucket }} Without S3 it holds the only copy of every plugin, and
-  the new claim started empty: rebind its volume to plugins-{{ include "easyp-service.fullname" . }}-0 as the
-  chart README describes, "Upgrading from a release that rendered a Deployment".{{ else }}
-  The new claims fill from S3, so delete it once the pods are serving.{{ end }}
-{{- end }}
-{{- end }}
-
-{{- if eq (include "easyp-service.autoscalingEnabled" .) "true" }}
-
-AUTOSCALING between {{ .Values.autoscaling.minReplicas }} and {{ .Values.autoscaling.maxReplicas }} replicas. It needs metrics-server; without it the
-HPA shows <unknown> targets and never scales. Check:
-
-  kubectl -n {{ .Release.Namespace }} get hpa {{ include "easyp-service.fullname" . }}
 {{- end }}
 
 {{ if not .Values.ingress.enabled }}
@@ -118,4 +86,43 @@ reflection, so ad-hoc tooling needs a descriptor set:
 
   easyp-svc api descriptor -o api.protoset
   grpcurl -protoset api.protoset {{ .Values.ingress.host }}:443 api.generator.v1.ServiceAPI/Plugins
+{{- end }}
+{{- with .Values.persistence }}
+{{- if .enabled }}
+
+PLUGIN CACHE: A {{ .size }} CLAIM PER POD.
+
+  Every pod mounts its own claim, plugins-{{ include "easyp-service.fullname" $ }}-<ordinal>, which
+  starts empty and is filled from object storage as plugins are requested; a
+  pod added by scaling begins with a cold cache. The size cannot be raised with
+  helm upgrade, because Kubernetes does not allow edits to a StatefulSet's claim
+  templates. The chart README, "Growing the plugin volumes", has the procedure.
+{{- /* The Deployment-based chart rendered a single claim, <fullname>-plugins,
+annotated to survive the release. Nothing mounts it now, and on an install
+without S3 it may hold the only copy of the plugins, so the upgrade that stops
+using it is the moment to say so. */}}
+{{- $previousClaim := printf "%s-plugins" (include "easyp-service.fullname" $) }}
+{{- if $.Release.IsUpgrade }}
+{{- with lookup "v1" "PersistentVolumeClaim" $.Release.Namespace $previousClaim }}
+
+  NOTE: {{ $previousClaim }} from the earlier chart still exists but is no longer
+  mounted.
+{{- if $.Values.config.registry.s3.bucket }} The new claims fill themselves from S3, so it can be deleted
+  once the pods serve requests.
+{{- else }} No S3 is configured, so it may hold the only copy of your plugins
+  while the new claim started empty. Bind its volume to
+  plugins-{{ include "easyp-service.fullname" $ }}-0 as described in the chart README, "Moving from
+  the Deployment-based chart".
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if include "easyp-service.hpaEnabled" . }}
+
+AUTOSCALING: {{ .Values.autoscaling.minReplicas }} to {{ .Values.autoscaling.maxReplicas }} pods, driven by metrics-server. If the HPA lists its
+targets as <unknown>, metrics-server is missing and the pod count will not change;
+the events at the end of this command say why:
+
+  kubectl -n {{ .Release.Namespace }} describe hpa {{ include "easyp-service.fullname" . }}
 {{- end }}

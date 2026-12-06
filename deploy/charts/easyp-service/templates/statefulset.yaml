@@ -1,18 +1,13 @@
 {{- include "easyp-service.validate" . }}
-{{/*
-A StatefulSet for its volumeClaimTemplates rather than for identity: the pods
-are interchangeable and nothing addresses one by name. A claim template is the
-one way to give each replica a ReadWriteOnce volume of its own that outlives the
-pod, which is what lets the service scale out on plain block storage. Replicas
-never share one volume — see the accessMode check in _helpers.tpl.
-
-Upgrades roll. A StatefulSet deletes a pod before starting its replacement, so a
-ReadWriteOnce claim is released before the next pod asks for it; the Deployment
-this replaced needed Recreate for that, or waited on a Multi-Attach error
-forever.
-*/}}
+{{- /*
+Why a StatefulSet: volumeClaimTemplates is the only built-in way to give every
+pod a ReadWriteOnce volume of its own that survives the pod, and each replica
+needs a plugin cache to itself. Pod identity is not used. The pods are
+interchangeable and no client connects to one by its ordinal name.
+*/ -}}
+{{- $claimPerPod := .Values.persistence.enabled }}
 apiVersion: apps/v1
-kind: StatefulSet
+kind: StatefulSet # per-pod claims; see volumeClaimTemplates
 metadata:
   name: {{ include "easyp-service.fullname" . }}
   labels:
@@ -25,26 +20,30 @@ metadata:
     reloader.stakater.com/auto: "true"
   {{- end }}
 spec:
-  {{- if ne (include "easyp-service.autoscalingEnabled" .) "true" }}
+  {{- if not (include "easyp-service.hpaEnabled" .) }}
   replicas: {{ .Values.replicaCount }}
+  {{- else }}
+  # No replicas field: the HorizontalPodAutoscaler sets the count, and a value
+  # rendered here would be applied again by every helm upgrade.
   {{- end }}
-  serviceName: {{ include "easyp-service.fullname" . }}-headless
-  # Replicas share nothing but the database, and migrations are serialised by
-  # an advisory lock, so there is no reason to start them one at a time. Ordered
-  # startup would make a scale-out from 2 to 8 take six startup probes in a row.
-  podManagementPolicy: Parallel
-  updateStrategy:
-    type: RollingUpdate
-  {{- if .Values.persistence.enabled }}
-  {{- with .Values.persistence.retentionPolicy }}
-  # Honoured from Kubernetes 1.27; older API servers drop the field, which
-  # leaves the claims in place — the same as Retain. Absent altogether (a
-  # --reuse-values upgrade from 1.0.4), the field is left out, and Kubernetes
-  # defaults both to Retain as well.
-  persistentVolumeClaimRetentionPolicy:
-    whenDeleted: {{ .whenDeleted | default "Retain" }}
-    whenScaled: {{ .whenScaled | default "Retain" }}
-  {{- end }}
+  serviceName: {{ include "easyp-service.headlessName" . }}
+  # The pods depend on nothing but the database, where migrations take an
+  # advisory lock, so they start together. One at a time, scaling from 2 to 8
+  # would wait out six startup probes back to back.
+  podManagementPolicy: Parallel # start and replace pods together
+  # Rolling updates are safe on ReadWriteOnce storage here: the controller
+  # deletes the old pod before it creates the replacement, so the claim is
+  # detached by the time the new pod mounts it. (A Deployment starts the new pod
+  # first, and one scheduled onto another node hangs on a Multi-Attach error.)
+  updateStrategy: {type: RollingUpdate}
+  {{- $retention := .Values.persistence.retentionPolicy }}
+  {{- if and $claimPerPod $retention }}
+  # A key the values leave out is rendered as Retain. Without a retentionPolicy
+  # map at all (a --reuse-values upgrade from 1.0.4) the field is omitted, and
+  # Kubernetes then keeps the claims in both cases.
+  persistentVolumeClaimRetentionPolicy: # Kubernetes 1.27+; older ones drop it, claims stay
+    whenDeleted: {{ $retention.whenDeleted | default "Retain" }}
+    whenScaled: {{ $retention.whenScaled | default "Retain" }}
   {{- end }}
   selector:
     matchLabels:
@@ -59,7 +58,7 @@ spec:
       annotations:
         # The configuration is read once at startup, so a changed ConfigMap does
         # nothing until the pods are replaced. Kubernetes does not roll a
-        # StatefulSet when a mounted ConfigMap changes; hashing it into the pod
+        # workload because a ConfigMap it mounts was edited; hashing it into the pod
         # template is what turns `helm upgrade --set config.…` into a rollout
         # rather than a silent no-op.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
@@ -171,8 +170,8 @@ spec:
         - name: config
           configMap:
             name: {{ include "easyp-service.fullname" . }}-config
-        {{- /* With persistence on, volumeClaimTemplates below supply it. */}}
-        {{- if not .Values.persistence.enabled }}
+        {{- if not $claimPerPod }}
+        {{- /* Otherwise the "plugins" volume comes from volumeClaimTemplates. */}}
         - name: plugins
           # Ephemeral: every restart re-downloads plugin archives from S3.
           # sizeLimit is what keeps an overrun local to this pod — without it the
@@ -207,19 +206,16 @@ spec:
       topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-  {{- if .Values.persistence.enabled }}
-  # A claim per pod, plugins-<fullname>-N. Each starts empty and fills from
-  # object storage, which is why more than one replica needs S3. Not Helm-owned:
-  # `helm uninstall` leaves them, and retentionPolicy decides on scale-down.
-  #
-  # Immutable once created: a StatefulSet refuses any change here, so raising
-  # persistence.size fails `helm upgrade`. The README's "Resizing the plugin
-  # volumes" section has the procedure.
-  volumeClaimTemplates:
-    - metadata:
-        name: plugins
-        labels:
-          {{- include "easyp-service.selectorLabels" . | nindent 10 }}
+  {{- if $claimPerPod }}
+  # The controller creates these claims, not Helm: helm uninstall leaves them in
+  # place, and persistence.retentionPolicy decides what scale-down does to them.
+  # Each one starts empty and fills from object storage, hence the S3
+  # requirement for more than one replica. Kubernetes refuses edits to this list
+  # on an existing StatefulSet, so a new persistence.size cannot be applied by
+  # helm upgrade alone; the chart README ("Growing the plugin volumes") has the
+  # steps.
+  volumeClaimTemplates: # one claim per pod, plugins-<fullname>-<ordinal>
+    - metadata: {name: plugins, labels: {{ include "easyp-service.selectorLabels" . | fromYaml | toJson }}}
       spec:
         accessModes:
           - {{ .Values.persistence.accessMode }}
@@ -230,3 +226,21 @@ spec:
         storageClassName: {{ .Values.persistence.storageClass }}
         {{- end }}
   {{- end }}
+---
+{{- /*
+The governing Service named in spec.serviceName above. It gives each pod a DNS
+record; clients use the regular Service, so only the gRPC port is listed.
+Leaving out metrics is deliberate: the ServiceMonitor selects Services by the
+selector labels this one shares with the regular Service, and a metrics port on
+both would get every pod scraped twice and every summed series doubled.
+*/}}
+apiVersion: v1
+kind: Service # headless; exists for the StatefulSet above
+metadata:
+  name: {{ include "easyp-service.headlessName" . }}
+  labels:
+    {{- include "easyp-service.labels" . | nindent 4 }}
+spec:
+  clusterIP: None # per-pod DNS records, no virtual IP
+  selector: {{- include "easyp-service.selectorLabels" . | nindent 4 }}
+  ports: [{name: grpc, port: {{ .Values.ports.grpc }}, targetPort: grpc, protocol: TCP, appProtocol: h2c}]
