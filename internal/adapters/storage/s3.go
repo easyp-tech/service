@@ -3,6 +3,8 @@ package storage
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +34,13 @@ const MetadataSha256 = "sha256"
 
 // ErrBucketRequired is returned when no bucket was configured.
 var ErrBucketRequired = errors.New("s3 bucket cannot be empty")
+
+// errBadChecksum is returned by UploadFile for a checksum that is not a hex
+// SHA-256 digest; nothing is sent.
+var errBadChecksum = errors.New("sha256 must be 64 hex characters")
+
+// sha256Size is the length of a SHA-256 digest in bytes.
+const sha256Size = 32
 
 var _ core.BinaryStorage = &S3Storage{}
 
@@ -171,10 +180,23 @@ func (s *S3Storage) Open(ctx context.Context, key string) (io.ReadCloser, int64,
 	return output.Body, aws.ToInt64(output.ContentLength), nil
 }
 
-// UploadFile stores the file at localPath under key, recording sha256 — the
-// hex checksum of the file — in the object metadata (see MetadataSha256).
+// UploadFile stores the file at localPath under key. sha256 is the hex
+// checksum of the file: it is recorded in the object metadata (see
+// MetadataSha256) and sent as x-amz-checksum-sha256, so the store verifies the
+// archive before accepting it.
+//
+// Giving the SDK the checksum also keeps the upload a plain PUT. Left to
+// compute one itself, it streams HTTPS uploads aws-chunked with the checksum
+// in a trailer and the whole file as a single chunk, and MinIO refuses chunks
+// above 16 MiB.
+//
 // Used by the CLI publish command only; the service never uploads.
 func (s *S3Storage) UploadFile(ctx context.Context, key string, localPath string, sha256 string) error {
+	digest, err := hex.DecodeString(sha256)
+	if err != nil || len(digest) != sha256Size {
+		return fmt.Errorf("%w, got %q", errBadChecksum, sha256)
+	}
+
 	file, err := os.Open(localPath)
 	if err != nil {
 		return fmt.Errorf("os.Open: %w", err)
@@ -184,10 +206,11 @@ func (s *S3Storage) UploadFile(ctx context.Context, key string, localPath string
 	fullKey := s.formatKey(key)
 
 	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:   aws.String(s.bucket),
-		Key:      aws.String(fullKey),
-		Body:     file,
-		Metadata: map[string]string{MetadataSha256: sha256},
+		Bucket:         aws.String(s.bucket),
+		Key:            aws.String(fullKey),
+		Body:           file,
+		Metadata:       map[string]string{MetadataSha256: sha256},
+		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(digest)),
 	})
 	if err != nil {
 		return fmt.Errorf("s3.PutObject: %w", err)
