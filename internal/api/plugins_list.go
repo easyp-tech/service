@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"runtime"
-	"strings"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -17,25 +16,9 @@ import (
 // filter mapping and response building, which is two places for the pagination
 // contract to drift apart.
 func listPlugins(ctx context.Context, svc core.Service, req *generator.PluginsRequest) (*generator.PluginsResponse, error) {
-	if req == nil {
-		req = &generator.PluginsRequest{}
-	}
-
-	after, err := decodePageToken(strings.TrimSpace(req.GetPageToken()))
+	filter, page, err := pluginsQuery(req)
 	if err != nil {
 		return nil, err
-	}
-
-	filter := core.PluginFilter{
-		Group:   strings.TrimSpace(req.GetGroup()),
-		Name:    strings.TrimSpace(req.GetName()),
-		Version: strings.TrimSpace(req.GetVersion()),
-		Tags:    compactStrings(req.GetTags()),
-	}
-
-	page := core.PluginPage{
-		Size:  int(req.GetPageSize()),
-		After: after,
 	}
 
 	list, err := svc.ListPlugins(ctx, filter, page)

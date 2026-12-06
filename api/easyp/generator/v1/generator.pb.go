@@ -147,21 +147,25 @@ func (x *GenerateCodeResponse) GetCodeGeneratorResponse() *pluginpb.CodeGenerato
 // Request message for listing plugins.
 type PluginsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Filter by exact plugin group.
+	// Only plugins of this group. Compared as an exact string after surrounding
+	// whitespace is removed.
 	//
-	// Omit to return plugins from all groups.
+	// Leave unset to include every group.
 	Group *string `protobuf:"bytes,1,opt,name=group,proto3,oneof" json:"group,omitempty"`
-	// Filter by exact plugin name.
+	// Only plugins with this name. Compared as an exact string after surrounding
+	// whitespace is removed.
 	//
-	// Omit to return plugins with any name.
+	// Leave unset to include every name.
 	Name *string `protobuf:"bytes,2,opt,name=name,proto3,oneof" json:"name,omitempty"`
-	// Filter by exact plugin version.
+	// Only this version. Compared as an exact string after surrounding whitespace
+	// is removed.
 	//
-	// Omit to return all versions.
+	// Leave unset to include every version.
 	Version *string `protobuf:"bytes,3,opt,name=version,proto3,oneof" json:"version,omitempty"`
-	// Filter by tags.
+	// Tags a plugin must carry, every one of them.
 	//
-	// A plugin must contain all specified tags to match.
+	// Surrounding whitespace is removed and blank entries are ignored. Leave
+	// empty to skip tag matching.
 	Tags []string `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty"`
 	// Maximum number of plugins to return in one response.
 	//
@@ -254,7 +258,7 @@ func (x *PluginsRequest) GetPageToken() string {
 // Response message for listing plugins.
 type PluginsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// List of available plugins matching the supplied filters.
+	// The plugins on this page that match the request's filters.
 	//
 	// Plugins are sorted by group, name, and version.
 	Plugins []*PluginInfo `protobuf:"bytes,1,rep,name=plugins,proto3" json:"plugins,omitempty"`
@@ -883,11 +887,11 @@ const file_easyp_generator_v1_generator_proto_rawDesc = "" +
 	"\x05group\x18\x01 \x01(\tB \xdaI\x1d\b\x01\xa2\x01\x04grpc\x92\x02\x11^[a-z][a-z0-9-]*$R\x05group\x122\n" +
 	"\x04name\x18\x02 \x01(\tB\x1e\xdaI\x1b\b\x01\xa2\x01\x02go\x92\x02\x11^[a-z][a-z0-9-]*$R\x04name\x12G\n" +
 	"\aversion\x18\x03 \x01(\tB-\xdaI*\b\x01\xa2\x01\x06v1.5.1\x92\x02\x1c^v[0-9]+\\.[0-9]+(\\.[0-9]+)?$R\aversion\"\x16\n" +
-	"\x14DeletePluginResponse2\xfc\x04\n" +
+	"\x14DeletePluginResponse2\xad\x05\n" +
 	"\fGeneratorAPI\x12i\n" +
-	"\fGenerateCode\x12'.easyp.generator.v1.GenerateCodeRequest\x1a(.easyp.generator.v1.GenerateCodeResponse\"\x06ҷ,\x02 \x01\x12\xbf\x01\n" +
-	"\aPlugins\x12\".easyp.generator.v1.PluginsRequest\x1a#.easyp.generator.v1.PluginsResponse\"kҷ,g\n" +
-	"\fplugins_list\x12\fList plugins\x1aIList available plugins with optional filters: group, name, version, tags.\x12i\n" +
+	"\fGenerateCode\x12'.easyp.generator.v1.GenerateCodeRequest\x1a(.easyp.generator.v1.GenerateCodeResponse\"\x06ҷ,\x02 \x01\x12\xf0\x01\n" +
+	"\aPlugins\x12\".easyp.generator.v1.PluginsRequest\x1a#.easyp.generator.v1.PluginsResponse\"\x9b\x01ҷ,\x96\x01\n" +
+	"\fplugins_list\x12\x0eBrowse plugins\x1avReturns the plugins registered in this service a page at a time, optionally narrowed by group, name, version and tags.\x12i\n" +
 	"\fCreatePlugin\x12'.easyp.generator.v1.CreatePluginRequest\x1a(.easyp.generator.v1.CreatePluginResponse\"\x06ҷ,\x02 \x01\x12i\n" +
 	"\fUpdatePlugin\x12'.easyp.generator.v1.UpdatePluginRequest\x1a(.easyp.generator.v1.UpdatePluginResponse\"\x06ҷ,\x02 \x01\x12i\n" +
 	"\fDeletePlugin\x12'.easyp.generator.v1.DeletePluginRequest\x1a(.easyp.generator.v1.DeletePluginResponse\"\x06ҷ,\x02 \x01B@Z>github.com/easyp-tech/service/api/easyp/generator/v1;generatorb\x06proto3"

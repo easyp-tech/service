@@ -1,26 +1,29 @@
-# Binaries for programs and plugins
+# Build output: Go binaries, shared libraries, test binaries and plugins built
+# locally.
+bin/
+plugins/
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-bin/
-plugins/
-
-# Test binary, built with `go test -c`
 *.test
 
-# Go workspace file
+# Go setup that belongs to one machine.
 go.work
+vendor/
 
-# IDE files
+# Written by easyp when it resolves proto dependencies.
+easyp.lock
+
+# Editors.
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
 
-# OS generated files
+# What macOS and Windows leave in the directories they open.
 .DS_Store
 .DS_Store?
 ._*
@@ -28,12 +31,6 @@ go.work
 .Trashes
 ehthumbs.db
 Thumbs.db
-
-# Dependency directories
-vendor/
-
-# EasyP generated files
-easyp.lock
 
 # Serena tool workspace: local project config and cache.
 .serena/
