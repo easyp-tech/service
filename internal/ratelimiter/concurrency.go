@@ -74,6 +74,18 @@ func NewConcurrencyLimiter(
 	}
 }
 
+// Acquire reserves a concurrency slot for the caller in ctx and returns a
+// release function when permitted, or a ResourceExhausted error when the
+// caller is already at its limit.
+func (c *ConcurrencyLimiter) Acquire(ctx context.Context, method string) (func(), error) {
+	release, ok := c.acquire(ctx)
+	if !ok {
+		return nil, c.reject(ctx, method)
+	}
+
+	return release, nil
+}
+
 // UnaryServerInterceptor holds a slot for the lifetime of the handler.
 func (c *ConcurrencyLimiter) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(

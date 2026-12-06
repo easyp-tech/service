@@ -13,7 +13,8 @@ import (
 // retryUnaryInterceptor returns a gRPC unary client interceptor that retries
 // transient errors with exponential backoff and jitter.
 //
-// Transient codes: UNAVAILABLE, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED.
+// Transient code: UNAVAILABLE (see isTransient for why DEADLINE_EXCEEDED and
+// RESOURCE_EXHAUSTED are not retried).
 // Delay formula: min(baseDelay * 2^attempt + jitter, maxDelay), jitter up to 25%.
 func retryUnaryInterceptor(maxRetries int, baseDelay, maxDelay time.Duration) grpc.UnaryClientInterceptor {
 	return func(

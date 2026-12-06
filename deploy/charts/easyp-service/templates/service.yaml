@@ -24,7 +24,9 @@ spec:
       port: {{ .Values.ports.grpc }}
       targetPort: grpc
       protocol: TCP
+      {{- if not .Values.tls.enabled }}
       appProtocol: h2c
+      {{- end }}
     - name: metrics
       port: {{ .Values.ports.metric }}
       targetPort: metrics

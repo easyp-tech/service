@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -660,4 +662,29 @@ func TestExtractKID(t *testing.T) {
 		_, err := extractKID(mint(t, key, spec))
 		require.ErrorIs(t, err, errNoFooter)
 	})
+}
+
+func TestPasetoLicenseClientReloadsTokenFile(t *testing.T) {
+	t.Parallel()
+
+	key := paseto.NewV4AsymmetricSecretKey()
+	keys := map[string]string{testKID: key.Public().ExportHex()}
+
+	tokenPath := filepath.Join(t.TempDir(), "license.token")
+	require.NoError(t, os.WriteFile(tokenPath, []byte("invalid-initial-token"), 0o600))
+
+	client, err := NewPasetoLicenseClient("invalid-initial-token", keys, discardLogger(), WithTokenFile(tokenPath))
+	require.NoError(t, err)
+
+	// Starts in community mode because the initial file contains an invalid token.
+	require.Equal(t, core.LicenseTierCommunity, tierOf(t, client))
+
+	// Rotating the file on disk promotes the client to enterprise on the next validation.
+	validToken := mint(t, key, validSpec())
+	require.NoError(t, os.WriteFile(tokenPath, []byte(validToken+"\n"), 0o600))
+	require.Equal(t, core.LicenseTierEnterprise, tierOf(t, client))
+
+	// Removing the file transiently keeps the last loaded enterprise token active.
+	require.NoError(t, os.Remove(tokenPath))
+	require.Equal(t, core.LicenseTierEnterprise, tierOf(t, client))
 }

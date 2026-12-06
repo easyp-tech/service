@@ -258,8 +258,9 @@ func (c *Client) UpdatePlugin(
 	return resp.GetPlugin(), nil
 }
 
-// DeletePlugin removes a plugin registration. The archive in object storage is
-// left alone.
+// DeletePlugin removes a plugin registration. When object storage is enabled
+// on the service, the server also removes the plugin archive from storage and
+// from its local cache on a best-effort basis.
 func (c *Client) DeletePlugin(ctx context.Context, group, name, version string) error {
 	ctx, cancel := c.withTimeout(ctx, c.cfg.createPluginTimeout)
 	defer cancel()

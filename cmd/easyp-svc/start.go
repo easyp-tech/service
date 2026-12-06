@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -53,6 +55,10 @@ const (
 	// auditFlushHeadroom keeps the worker's final write strictly inside the
 	// shutdown budget, so a slow write is reported rather than cut off.
 	auditFlushHeadroom = 500 * time.Millisecond
+	// mcpMaxBodyBytes bounds the size of one JSON-RPC request to /mcp.
+	// plugins_list arguments are a few hundred bytes; 1 MiB leaves wide
+	// headroom while preventing unbounded request buffering.
+	mcpMaxBodyBytes int64 = 1 << 20
 )
 
 // grpcMetrics implements grpchelper.Metrics for the recovery interceptor.
@@ -197,6 +203,100 @@ func requireBearer(
 
 		next.ServeHTTP(writer, request.WithContext(core.WithActor(request.Context(), actor.Name)))
 	})
+}
+
+// protectMCP wraps the HTTP /mcp handler with a request body limit and the
+// service's per-IP rate and concurrency limiters, honouring trustedProxies
+// identically to the gRPC realip interceptor.
+func protectMCP(
+	next http.Handler,
+	rl *ratelimiter.RateLimiter,
+	cl *ratelimiter.ConcurrencyLimiter,
+	trustedProxies []netip.Prefix,
+) http.Handler {
+	bounded := http.MaxBytesHandler(next, mcpMaxBodyBytes)
+
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ctx := request.Context()
+		if clientIP := httpClientIP(request, trustedProxies); clientIP != "" {
+			ctx = core.WithCallerIP(ctx, clientIP)
+		}
+
+		if rl != nil {
+			err := rl.Limit(ctx)
+			if err != nil {
+				http.Error(writer, "rate limit exceeded", http.StatusTooManyRequests)
+
+				return
+			}
+		}
+
+		if cl != nil {
+			release, err := cl.Acquire(ctx, "/mcp")
+			if err != nil {
+				http.Error(writer, "too many concurrent requests", http.StatusTooManyRequests)
+
+				return
+			}
+			defer release()
+		}
+
+		bounded.ServeHTTP(writer, request.WithContext(ctx))
+	})
+}
+
+// httpClientIP resolves the caller's IP address for an HTTP request. Proxy
+// headers (X-Real-IP, then X-Forwarded-For right-to-left) are consulted only
+// when the direct TCP peer falls inside trustedProxies.
+func httpClientIP(request *http.Request, trustedProxies []netip.Prefix) string {
+	peerHost, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err != nil {
+		peerHost = request.RemoteAddr
+	}
+
+	peerAddr, err := netip.ParseAddr(strings.TrimSpace(peerHost))
+	if err != nil {
+		return ""
+	}
+
+	peerAddr = peerAddr.Unmap()
+	if !addrInPrefixes(peerAddr, trustedProxies) {
+		return peerAddr.String()
+	}
+
+	if xRealIP := strings.TrimSpace(request.Header.Get("X-Real-IP")); xRealIP != "" {
+		addr, parseErr := netip.ParseAddr(xRealIP)
+		if parseErr == nil {
+			return addr.Unmap().String()
+		}
+	}
+
+	if xff := request.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		for _, part := range slices.Backward(parts) {
+			addr, parseErr := netip.ParseAddr(strings.TrimSpace(part))
+			if parseErr != nil {
+				break
+			}
+
+			addr = addr.Unmap()
+			if !addrInPrefixes(addr, trustedProxies) {
+				return addr.String()
+			}
+		}
+	}
+
+	return peerAddr.String()
+}
+
+func addrInPrefixes(addr netip.Addr, prefixes []netip.Prefix) bool {
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // configSource names where the settings came from, for the startup summary.
@@ -698,21 +798,22 @@ func initApp(
 		log, reg, gate, rl, cl, tracedCore, grpcCreds, authenticator, cfg.Server,
 		cfg.Auth.RequireAuthentication)
 
+	trustedProxies, _ := cfg.Server.TrustedProxyPrefixes()
+
 	// Wrapped here rather than at the listener, because this is where the
-	// authenticator is. The MCP endpoint is plain HTTP and sits outside the
-	// gRPC interceptor chain, so require_authentication has to reach it
-	// separately — otherwise closing the reads would close them everywhere
-	// except the one surface that carries no credential at all.
+	// authenticator and limiters are. The MCP endpoint is plain HTTP outside
+	// the gRPC interceptor chain, so auth, body caps, and per-IP rate and
+	// concurrency limits have to reach it explicitly here.
+	mcpHandler := requireBearer(apiSrv.MCPHandler(), authenticator, cfg.Auth.RequireAuthentication, log)
+	mcpHandler = protectMCP(mcpHandler, rl, cl, trustedProxies)
+
 	return app{
 		core:       module,
 		pool:       pool,
 		gate:       gate,
 		grpcServer: grpcSrv,
 		api:        apiSrv,
-		// Already wrapped in whatever auth.require_authentication asked for: MCP
-		// is plain HTTP outside the interceptor chain, so the check has to be
-		// put in front of it here, where the authenticator is.
-		mcpHandler: requireBearer(apiSrv.MCPHandler(), authenticator, cfg.Auth.RequireAuthentication, log),
+		mcpHandler: mcpHandler,
 	}
 }
 
@@ -946,7 +1047,7 @@ func initHealthCheck(repo *registry.Registry, namespace string) (*health.Health,
 		health.WithComponent(
 			health.Component{
 				Name:    namespace,
-				Version: "dev",
+				Version: version,
 			},
 		),
 		health.WithChecks(

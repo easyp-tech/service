@@ -26,6 +26,10 @@ spec:
       ports:
         - port: grpc
           protocol: TCP
+        {{- if .Values.mcp.enabled }}
+        - port: mcp
+          protocol: TCP
+        {{- end }}
     # Metrics and health are scraped and probed from anywhere in the cluster;
     # neither exposes data worth restricting, and kubelet probes come from the
     # node, which a namespace selector would not match.

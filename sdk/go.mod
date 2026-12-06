@@ -8,7 +8,7 @@ module github.com/easyp-tech/service/sdk
 go 1.26.11
 
 require (
-	github.com/easyp-tech/service/api v0.14.0
+	github.com/easyp-tech/service/api v1.3.2
 	github.com/stretchr/testify v1.11.1
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11

@@ -36,13 +36,14 @@ type Config struct {
 }
 
 // MCPConfig configures the MCP endpoint — the HTTP surface AI tooling uses to
-// read the plugin catalog and the easyp.yaml schema.
+// read the plugin catalog.
 //
 // Off by default because the endpoint sits outside the gRPC interceptor chain:
-// no TLS, no rate limit, no audit. It exposes nothing the anonymous gRPC reads
-// do not, so turning it on inside a trusted network or behind an ingress that
-// terminates TLS is a one-line, low-stakes decision — but it should be a
-// decision, not a port that was open before anyone asked.
+// no TLS, no audit (it does share the service's per-IP rate and concurrency
+// limits). It exposes nothing the anonymous gRPC reads do not, so turning it on
+// inside a trusted network or behind an ingress that terminates TLS is a
+// one-line, low-stakes decision — but it should be a decision, not a port that
+// was open before anyone asked.
 type MCPConfig struct {
 	// Enabled starts the MCP HTTP listener on server.port.mcp.
 	Enabled bool `env:"ENABLED,default=false" yaml:"enabled"`

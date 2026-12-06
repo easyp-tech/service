@@ -8,18 +8,31 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+const (
+	httpReadHeaderTimeout = 5 * time.Second
+	httpReadTimeout       = 15 * time.Second
+	httpWriteTimeout      = 30 * time.Second
+	httpIdleTimeout       = 60 * time.Second
+	httpShutdownTimeout   = 5 * time.Second
 )
 
 // HTTP starts HTTP server on addr using handler logged as service.
 // It runs until failed or ctx.Done.
 func HTTP(log *slog.Logger, host string, port uint16, handler http.Handler) func(context.Context) error {
 	return func(ctx context.Context) error {
-		srv := &http.Server{ //nolint:gosec
-			Addr:    net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)),
-			Handler: handler,
+		srv := &http.Server{
+			Addr:              net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)),
+			Handler:           handler,
+			ReadHeaderTimeout: httpReadHeaderTimeout,
+			ReadTimeout:       httpReadTimeout,
+			WriteTimeout:      httpWriteTimeout,
+			IdleTimeout:       httpIdleTimeout,
 		}
 
 		errc := make(chan error, 1)
@@ -32,7 +45,10 @@ func HTTP(log *slog.Logger, host string, port uint16, handler http.Handler) func
 		select {
 		case err = <-errc:
 		case <-ctx.Done():
-			err = srv.Shutdown(context.Background()) //nolint:contextcheck
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+			defer cancel()
+
+			err = srv.Shutdown(shutdownCtx) //nolint:contextcheck // ctx is already cancelled on shutdown
 		}
 
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {

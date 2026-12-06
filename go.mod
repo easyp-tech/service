@@ -15,8 +15,8 @@ go 1.26.11
 // .../cmd/easyp-svc@v0.14.0` ignores them and resolves the requires from the
 // proxy, so those versions name real tags rather than placeholders.
 require (
-	github.com/easyp-tech/service/api v0.14.0
-	github.com/easyp-tech/service/sdk v0.14.0
+	github.com/easyp-tech/service/api v1.3.2
+	github.com/easyp-tech/service/sdk v1.3.2
 )
 
 replace (

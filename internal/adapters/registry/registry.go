@@ -58,6 +58,12 @@ const (
 	// transaction. Transaction scoped, so it is released on commit or rollback
 	// and never left on a pooled connection.
 	pluginCapAdvisoryLock int64 = 7310452861093327
+
+	// downloadFlightTimeout bounds a singleflight S3 fetch and unpack once
+	// detached from the first caller's deadline, so a short-lived caller
+	// cancelling cannot abort the download for concurrent callers while a
+	// stalled object store still terminates cleanly.
+	downloadFlightTimeout = 2 * time.Minute
 )
 
 // Registry package errors.
@@ -1135,9 +1141,11 @@ func (r *Registry) ensureBinary(ctx context.Context, plug *plugin) error {
 
 	key := archiveKey(plug.GroupName, plug.Name, plug.Version)
 
-	// singleflight collapses concurrent misses; the value is unused, only the
-	// error matters. struct{}{} rather than nil so this is not a nil-nil return.
-	_, err, _ := r.downloads.Do(key, func() (any, error) {
+	// singleflight collapses concurrent misses; DoChan with a detached bounded
+	// context keeps one caller's short deadline from aborting the download for
+	// every other caller sharing the flight. struct{}{} rather than nil so this
+	// is not a nil-nil return.
+	flightCh := r.downloads.DoChan(key, func() (any, error) {
 		// Another caller in this flight may already have unpacked it.
 		if unpackedCurrent(binPath, versionDir, expected) {
 			r.cache.touch(versionDir)
@@ -1145,19 +1153,28 @@ func (r *Registry) ensureBinary(ctx context.Context, plug *plugin) error {
 			return struct{}{}, nil
 		}
 
-		unpackErr := r.fetchAndUnpack(ctx, key, versionDir, expected)
+		dlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), downloadFlightTimeout)
+		defer cancel()
+
+		unpackErr := r.fetchAndUnpack(dlCtx, key, versionDir, expected)
 		if unpackErr != nil {
 			return struct{}{}, unpackErr
 		}
 
 		// Accounted only once the files are actually there, so a failed download
 		// never makes the cache look larger than it is.
-		r.cache.add(ctx, versionDir)
+		r.cache.add(dlCtx, versionDir)
 
 		return struct{}{}, nil
 	})
-	if err != nil {
-		return fmt.Errorf("ensureBinary: %w", err)
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("ensureBinary: %w", ctx.Err())
+	case res := <-flightCh:
+		if res.Err != nil {
+			return fmt.Errorf("ensureBinary: %w", res.Err)
+		}
 	}
 
 	return nil
