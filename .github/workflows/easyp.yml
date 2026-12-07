@@ -22,9 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: EasyP Lint
-        uses: easyp-tech/actions/lint@v1.1.1
+        uses: easyp-tech/actions/lint@v1
         with:
-          version: v0.16.0
+          version: v0.17.0
           config: easyp.yaml
           directory: api
 
@@ -40,9 +40,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: EasyP Breaking
-        uses: easyp-tech/actions/breaking@v1.1.1
+        uses: easyp-tech/actions/breaking@v1
         with:
-          version: v0.16.0
+          version: v0.17.0
           config: easyp.yaml
           directory: api
           against: master
