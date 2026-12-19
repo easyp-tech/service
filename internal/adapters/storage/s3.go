@@ -22,10 +22,9 @@ import (
 	"github.com/easyp-tech/service/internal/monitor"
 )
 
-// cacheDirPermissions is the mode of the local plugin cache directory. It is
-// deliberately traversable by other users: the plugin unpacked into it has to
-// stay executable even when the service runs under a different account.
-const cacheDirPermissions = 0o755
+// cacheDirPermissions is the mode of the local plugin cache directory,
+// matching registry.dirPerm and plugarchive.dirPermissions.
+const cacheDirPermissions = 0o750
 
 // MetadataSha256 is the user-metadata key (x-amz-meta-sha256) under which the
 // uploader records the hex sha256 of a plugin archive. It lets registration

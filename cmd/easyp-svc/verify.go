@@ -121,8 +121,7 @@ func keepArchive(job buildJob, archive string) error {
 		return nil
 	}
 
-	// CreateTemp makes the file 0600; archives are meant to be readable by
-	// whoever consumes the tree.
+	// Normalize archive permissions before moving into the output tree.
 	err := os.Chmod(archive, archivePermissions)
 	if err != nil {
 		return fmt.Errorf("os.Chmod: %w", err)

@@ -28,7 +28,7 @@ const (
 	separatorLength   = 40
 	defaultS3Region   = "us-east-1"
 	// archivePermissions is the mode archives are left with on disk.
-	archivePermissions = 0o644
+	archivePermissions = 0o600
 
 	// throttleRetries bounds how many times one call is retried after the
 	// server throttles it. Six doublings from the base is about half a minute,

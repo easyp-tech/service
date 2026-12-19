@@ -13,9 +13,8 @@ import (
 	generator "github.com/easyp-tech/service/api/easyp/generator/v1"
 )
 
-// descriptorPermissions is the mode of the written descriptor set. It describes
-// the public API and contains no secrets.
-const descriptorPermissions = 0o644
+// descriptorPermissions is the mode of the written descriptor set.
+const descriptorPermissions = 0o600
 
 // runAPIDescriptor writes a FileDescriptorSet for the gRPC API.
 //

@@ -51,7 +51,7 @@ const (
 	// been republished, and is fetched again. The leading dot keeps it clear of
 	// anything a plugin bundle ships at its root.
 	checksumMarkerName = ".sha256"
-	markerPerm         = 0o644
+	markerPerm         = 0o600
 
 	// pluginCapAdvisoryLock serialises registrations under a licence ceiling,
 	// across replicas: the count and the insert run under it in one

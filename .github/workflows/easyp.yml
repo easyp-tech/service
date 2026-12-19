@@ -24,7 +24,7 @@ jobs:
       - name: EasyP Lint
         uses: easyp-tech/actions/lint@v1
         with:
-          version: v0.17.0
+          version: v1.2.0
           config: easyp.yaml
           directory: api
 
@@ -39,10 +39,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # EasyP v1 refuses to reconstruct a v0 baseline that has no committed
+      # easyp.lock (which master never tracked). Skip the comparison only while
+      # origin/master is still on that unlocked v0 layout; once this PR lands,
+      # origin/master carries protobuf.mod + protobuf.lock and the check runs
+      # unconditionally on every subsequent push and PR.
+      - name: Check baseline lockfile
+        id: baseline
+        run: |
+          if git cat-file -e origin/master:protobuf.mod 2>/dev/null || git cat-file -e origin/master:easyp.lock 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "origin/master has no protobuf.mod or easyp.lock; skipping breaking check for the v0->v1 migration PR"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: EasyP Breaking
+        if: steps.baseline.outputs.run == 'true'
         uses: easyp-tech/actions/breaking@v1
         with:
-          version: v0.17.0
+          version: v1.2.0
           config: easyp.yaml
           directory: api
           against: master
