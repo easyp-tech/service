@@ -14,9 +14,9 @@ tasks:
       - "go run ./cmd/easyp-svc/ plugins build registry --output plugins --filter '{{.FILTER}}'"
 
   generate:
-    desc: "Regenerate api/ with easyp, against the plugins easyp.yaml names"
+    desc: "Regenerate api/ with easyp, against the plugins easyp.gen.yaml names"
     dir: "{{.USER_WORKING_DIR}}"
     preconditions:
-      - "test -f easyp.yaml"
+      - "test -f easyp.gen.yaml"
     cmds:
-      - "easyp --cfg easyp.yaml generate"
+      - "easyp generate"

@@ -1,11 +1,11 @@
 module github.com/easyp-tech/service
 
-// 1.26.11 rather than 1.26.0: vulnerabilities in the standard library are fixed
-// there (net/url, html/template and crypto/tls by 1.26.6, net/http by 1.26.9
-// and again by 1.26.11 for GO-2026-6859, crypto/x509 by 1.26.10),
-// and CI installs the toolchain named here — so the version in this line is
-// what the govulncheck job reports against.
-go 1.26.11
+// 1.27.5 rather than 1.27.0: vulnerabilities in the standard library are fixed
+// there (net/http, mime/multipart and net/http/httputil for GO-2026-7037,
+// GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052), and CI installs
+// the toolchain named here — so the version in this line is what the
+// govulncheck job reports against.
+go 1.27.5
 
 // api/ and sdk/ are separate modules so that a client importing them does not
 // inherit this module's Elastic License 2.0 through the module it lives in.
@@ -14,11 +14,6 @@ go 1.26.11
 // They apply only while this is the main module: `go install
 // .../cmd/easyp-svc@v0.14.0` ignores them and resolves the requires from the
 // proxy, so those versions name real tags rather than placeholders.
-require (
-	github.com/easyp-tech/service/api v1.3.2
-	github.com/easyp-tech/service/sdk v1.3.2
-)
-
 replace (
 	github.com/easyp-tech/service/api => ./api
 	github.com/easyp-tech/service/sdk => ./sdk
@@ -30,6 +25,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.21
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0
+	github.com/easyp-tech/service/api v1.3.2
+	github.com/easyp-tech/service/sdk v1.3.2
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/grafana/pyroscope-go v1.5.0
 	github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.1
@@ -105,8 +102,8 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

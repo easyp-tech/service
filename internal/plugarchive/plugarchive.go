@@ -26,14 +26,11 @@ const ArchiveName = "plugin.tgz"
 
 // Permissions of an unpacked plugin.
 //
-// gosec wants 0750/0600 or less, but these are deliberately world-readable and
-// traversable: the service may run under a different user than the one that
-// unpacked the archive, and a plugin is useless unless its directory can be
-// traversed and its entrypoint executed. This matches the layout that
-// `plugins build` produces. The same reasoning covers the file modes restored
-// verbatim from the archive.
+// Directories use 0750 (matching registry.dirPerm); the entrypoint keeps 0755
+// so it remains executable regardless of umask, matching the packed layout that
+// `plugins build` produces.
 const (
-	dirPermissions        = 0o755
+	dirPermissions        = 0o750
 	entrypointPermissions = 0o755
 	// ownerAccess is OR-ed into restored directory modes so the extracting
 	// process can always descend into what it just created.
@@ -200,8 +197,8 @@ func Unpack(archivePath string, destDir string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	// MkdirTemp creates 0700; match the 0755 layout produced by plugins build.
-	err = os.Chmod(tmpDir, dirPermissions)
+	// MkdirTemp creates 0700; widen to dirPermissions so group access matches parent directories.
+	err = os.Chmod(tmpDir, dirPermissions) //nolint:gosec // G302: directory must remain traversable
 	if err != nil {
 		return fmt.Errorf("os.Chmod tmpdir: %w", err)
 	}
@@ -217,7 +214,7 @@ func Unpack(archivePath string, destDir string) error {
 		return fmt.Errorf("%w: %s", ErrMissingEntrypoint, archivePath)
 	}
 	if info.Mode().IsRegular() {
-		err = os.Chmod(entrypoint, entrypointPermissions)
+		err = os.Chmod(entrypoint, entrypointPermissions) //nolint:gosec // G302: plugin entrypoint must be executable
 		if err != nil {
 			return fmt.Errorf("os.Chmod entrypoint: %w", err)
 		}

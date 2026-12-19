@@ -1,0 +1,19 @@
+# protobuf.lock - GENERATED FILE, DO NOT EDIT MANUALLY
+version: v1
+modules:
+    - source: github.com/bufbuild/protoc-gen-validate
+      version: 3b9f21bb5c827b2984018bbe2a2cb32c14b0f6d9
+      commit: 3b9f21bb5c827b2984018bbe2a2cb32c14b0f6d9
+      hash: h1:whVFozRnZcgYYEiBctfpquMsjbMtFe34d9BBnC/+vK4=
+    - source: github.com/easyp-tech/protoc-gen-easydoc
+      version: v0.4.0
+      commit: de3c3d875a6c322606f5bac6585ff15b08786b85
+      hash: h1:4k/7NUsz9+DBC+bFOqWRpytkXt/4uJD954KsUQ139TI=
+    - source: github.com/easyp-tech/protoc-gen-mcp
+      version: v0.5.0
+      commit: 44991ebff1c3a49ab9771835a075192a7c6732b6
+      hash: h1:JT5dx2itcWvpYAwq0Ujs62EHVeazGwxKmumdO6MAAEA=
+    - source: github.com/googleapis/googleapis
+      version: 859abb04234d49f3a0f9ce5bf0652fcda1015097
+      commit: 859abb04234d49f3a0f9ce5bf0652fcda1015097
+      hash: h1:Ms5SqsGdgyduzlAMz/m1mduloDwl9k7XxxmtuFHRizc=

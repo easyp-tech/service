@@ -23,9 +23,9 @@ import (
 
 const (
 	defaultBuildParallel  = 4
-	dirPermissions        = 0o755
+	dirPermissions        = 0o750
 	binPermissions        = 0o755
-	logFilePermissions    = 0o644
+	logFilePermissions    = 0o600
 	stalledReportEvery    = 30 * time.Second
 	stalledTickInterval   = 10 * time.Second
 	interactiveTickPeriod = 150 * time.Millisecond
@@ -654,7 +654,7 @@ func normalizeOutput(job buildJob) (string, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", ErrNoOutputBinary
 	}
-	_ = os.Chmod(pluginFile, binPermissions)
+	_ = os.Chmod(pluginFile, binPermissions) //nolint:gosec // G302: plugin binary must be executable
 
 	return formatSize(info.Size()), nil
 }

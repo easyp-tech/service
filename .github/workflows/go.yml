@@ -371,20 +371,20 @@ jobs:
       # than a race between whatever each machine happens to have installed.
       - name: Install easyp
         run: |
-          version="$(go list -m -f '{{.Version}}' github.com/easyp-tech/easyp 2>/dev/null || echo v0.17.0)"
+          version="$(go list -m -f '{{.Version}}' github.com/easyp-tech/easyp 2>/dev/null || echo v1.2.0)"
           go install "github.com/easyp-tech/easyp/cmd/easyp@${version}"
 
-      # Both steps. easyp writes .pb.go and _grpc.pb.go; .mcp.go needs the
-      # direct plugin invocation, per the KNOWN ISSUE in easyp.yaml.
+      # EasyP v1 regenerates .pb.go, _grpc.pb.go and .mcp.go from easyp.gen.yaml
+      # using the locked module graph in protobuf.lock.
       - name: Regenerate
         run: |
-          easyp --cfg easyp.yaml generate
-          go run -tags mcpgen ./test/mcpgen
+          easyp mod download --frozen
+          easyp generate --frozen
 
       - name: No pending regeneration
         run: |
           if ! git diff --exit-code; then
-            echo "::error::generated code does not match the proto; run the two commands above and commit"
+            echo "::error::generated code does not match the proto; run easyp generate and commit"
             exit 1
           fi
 
