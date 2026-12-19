@@ -52,11 +52,14 @@ const DefaultMaxRecvMsgSize = 64 << 20
 
 func defaultConfig() *config {
 	return &config{
-		transportCreds:      credentials.NewTLS(&tls.Config{}),
-		maxRetries:          3,
-		retryBaseDelay:      100 * time.Millisecond,
-		retryMaxDelay:       5 * time.Second,
-		generateCodeTimeout: 30 * time.Second,
+		transportCreds: credentials.NewTLS(&tls.Config{}),
+		maxRetries:     3,
+		retryBaseDelay: 100 * time.Millisecond,
+		retryMaxDelay:  5 * time.Second,
+		// Match the service's default worker_pool.generation_timeout (120s) so
+		// slow plugins (JVM, cold S3 downloads) are not cancelled by the client
+		// while the server is still running them.
+		generateCodeTimeout: 120 * time.Second,
 		listPluginsTimeout:  10 * time.Second,
 		// CreatePlugin is slow when S3 storage is enabled: the service streams
 		// the whole plugin archive from storage to compute its checksum.
