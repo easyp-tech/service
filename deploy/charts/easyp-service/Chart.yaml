@@ -70,8 +70,9 @@ keywords:
   - codegen
 
 maintainers:
-  - name: easyp-tech
-    url: https://github.com/easyp-tech
+  - name: ООО «СИПКИ ТЕХ» (SIPKI TECH LLC)
+    email: edgar@sipki.tech
+    url: https://easyp.tech
 
 annotations:
   # The service itself is Elastic License 2.0; only sdk/ is Apache 2.0.

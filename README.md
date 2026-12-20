@@ -1002,7 +1002,8 @@ instance — not the service.
 
 ## License
 
-EasyP Service is **source available**, not open source.
+EasyP Service is **source available**, not open source. The copyright holder
+and licensor is ООО «СИПКИ ТЕХ» (SIPKI TECH LLC), Saint Petersburg, Russia.
 
 | Part | License |
 |------|---------|
