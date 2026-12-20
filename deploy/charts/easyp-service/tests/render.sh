@@ -123,14 +123,23 @@ fi
 #
 # Kept in step with keys/ in the licence registry by hand. If this fails after a
 # key rotation, that is the check doing its job — update both.
-EXPECTED_DEFAULT_KID="2026-08"
-EXPECTED_DEFAULT_KEY="81322461987167d5cfd529e9cb8b96f4797f12fce6be4399a0866e250c9b6bb5"
+EXPECTED_DEFAULT_KEYS=(
+  "2026-08:81322461987167d5cfd529e9cb8b96f4797f12fce6be4399a0866e250c9b6bb5"
+  "2026-12:2335a181c00604ddf81160f2eeea1e193d101b1a5b6f4a42eee02e37b6fd1795"
+)
 
-if expect_render "the defaults ship the published public key"; then
-  if grep -qF "\"$EXPECTED_DEFAULT_KID\": \"$EXPECTED_DEFAULT_KEY\"" <<<"$(config_yml "$out")"; then
-    pass "the defaults ship the published public key"
+if expect_render "the defaults ship the published public keys"; then
+  cfg="$(config_yml "$out")"
+  missing=""
+  for entry in "${EXPECTED_DEFAULT_KEYS[@]}"; do
+    kid="${entry%%:*}"
+    key="${entry#*:}"
+    grep -qF "\"$kid\": \"$key\"" <<<"$cfg" || missing="$missing $kid"
+  done
+  if [ -z "$missing" ]; then
+    pass "the defaults ship the published public keys"
   else
-    fail "the defaults ship the published public key: expected '$EXPECTED_DEFAULT_KID' under license.public_keys"
+    fail "the defaults ship the published public keys: missing under license.public_keys:$missing"
   fi
 fi
 

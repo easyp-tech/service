@@ -291,6 +291,7 @@ config:
     # Without a key, LICENSE_KEY is ignored and the service runs in community mode.
     publicKeys:
       "2026-08": "81322461987167d5cfd529e9cb8b96f4797f12fce6be4399a0866e250c9b6bb5"
+      "2026-12": "2335a181c00604ddf81160f2eeea1e193d101b1a5b6f4a42eee02e37b6fd1795"
 
 # Extra environment variables, appended last. Use for settings the chart does
 # not model yet.
